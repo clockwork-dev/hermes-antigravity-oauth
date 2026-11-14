@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import json
 import logging
@@ -152,8 +151,13 @@ def build_stream_tool_call_delta(*, index: int, call_id: str, name: str, argumen
 def _longest_tag_prefix_Tail(text: str, tag: str) -> int:
     """Return length of the longest suffix of `text` that is a proper prefix of `tag`."""
     max_check = min(len(text), len(tag) - 1)
+    if max_check <= 0:
+        return 0
+    tail = text[-max_check:]
+    if tag[0] not in tail:
+        return 0
     for length in range(max_check, 0, -1):
-        if text.endswith(tag[:length]):
+        if tail.endswith(tag[:length]):
             return length
     return 0
 
@@ -279,6 +283,8 @@ class AntigravityStream(Iterator[SimpleNamespace]):
         return self
 
     async def __anext__(self) -> SimpleNamespace:
+        import asyncio
+
         if self._async_executor is None:
             self._async_executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=1,
@@ -313,9 +319,11 @@ class AntigravityStream(Iterator[SimpleNamespace]):
         if not self._is_persistent:
             in_running_loop = False
             try:
+                import asyncio
+
                 asyncio.get_running_loop()
                 in_running_loop = True
-            except RuntimeError:
+            except (RuntimeError, ImportError):
                 pass
 
             if in_running_loop:
@@ -547,6 +555,9 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                                 for k in ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens"):
                                     if k in raw_step_usage:
                                         usage_stats[k] = int(raw_step_usage.get(k) or 0)
+                                r_tok = raw_step_usage.get("thinking_tokens") or raw_step_usage.get("reasoning_tokens")
+                                if r_tok is not None:
+                                    usage_stats["reasoning_tokens"] = int(r_tok or 0)
 
                             thinking_delta = step_obj.get("thinking_delta") or step_obj.get("thinking")
                             if isinstance(thinking_delta, str) and thinking_delta:
@@ -557,8 +568,14 @@ class AntigravityStream(Iterator[SimpleNamespace]):
 
                             text_delta = step_obj.get("text_delta")
                             if isinstance(text_delta, str) and text_delta:
-                                text_buffer += text_delta
-                                flush_safe_text(final=False)
+                                if not in_tool_call and not text_buffer and "<" not in text_delta:
+                                    full_content_parts.append(text_delta)
+                                    pending_chunks.append(
+                                        make_stream_chunk(self.model, content=text_delta)
+                                    )
+                                else:
+                                    text_buffer += text_delta
+                                    flush_safe_text(final=False)
 
                         while pending_chunks:
                             yield pending_chunks.popleft()
@@ -594,8 +611,14 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                                     elif b_type == "text":
                                         chunk_text = str(block.get("text") or "")
                                         if chunk_text:
-                                            text_buffer += chunk_text
-                                            flush_safe_text(final=False)
+                                            if not in_tool_call and not text_buffer and "<" not in chunk_text:
+                                                full_content_parts.append(chunk_text)
+                                                pending_chunks.append(
+                                                    make_stream_chunk(self.model, content=chunk_text)
+                                                )
+                                            else:
+                                                text_buffer += chunk_text
+                                                flush_safe_text(final=False)
                         while pending_chunks:
                             yield pending_chunks.popleft()
                         continue
@@ -644,10 +667,15 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                             flush_safe_text(final=False)
 
                         if isinstance(raw_usage, dict):
+                            reasoning_toks = int(
+                                raw_usage.get("thinking_tokens")
+                                or raw_usage.get("reasoning_tokens")
+                                or 0
+                            )
                             cumulative: dict[str, int] = {
                                 "input_tokens": int(raw_usage.get("input_tokens") or 0),
                                 "output_tokens": int(raw_usage.get("output_tokens") or 0),
-                                "reasoning_tokens": int(raw_usage.get("reasoning_tokens") or 0),
+                                "reasoning_tokens": reasoning_toks,
                                 "cache_read_tokens": int(raw_usage.get("cache_read_tokens") or 0),
                                 "cache_write_tokens": int(raw_usage.get("cache_write_tokens") or 0),
                             }
@@ -715,7 +743,7 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                 + usage_stats["cache_read_tokens"]
                 + usage_stats["cache_write_tokens"]
             )
-            completion_tokens = usage_stats["output_tokens"] + usage_stats["reasoning_tokens"]
+            completion_tokens = max(usage_stats["output_tokens"], usage_stats["reasoning_tokens"])
             usage_ns = SimpleNamespace(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,

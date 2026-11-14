@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
 from typing import Any
 
 
 def _render_message_content(content: Any) -> str:
-    """Flatten string, dict, or multimodal list content into text."""
+    """Flatten string, dict, or multimodal list content into safe text without base64 bloat."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -28,6 +30,16 @@ def _render_message_content(content: Any) -> str:
                 txt = item.get("text")
                 if isinstance(txt, str) and txt.strip():
                     parts.append(txt.strip())
+                elif item.get("type") == "image_url" or "image_url" in item:
+                    img = item.get("image_url")
+                    url = img.get("url") if isinstance(img, dict) else str(img or "")
+                    if url.startswith("data:"):
+                        mime = url.split(";", 1)[0].replace("data:", "") if ";" in url else "image"
+                        parts.append(f"[Attached {mime} image]")
+                    elif url:
+                        parts.append(f"[Attached image: {url}]")
+                elif item.get("type") == "image" and "source" in item:
+                    parts.append("[Attached image]")
         return "\n".join(parts).strip()
     return str(content).strip()
 
@@ -128,15 +140,69 @@ def _extract_tool_specs(tools: list[dict[str, Any]] | None) -> list[dict[str, An
     return specs
 
 
+_TOOL_SECTION_LOCK = threading.Lock()
+_CACHED_TOOLS_HASH: str | None = None
+_CACHED_RENDERED_SECTION: list[str] = []
+
+
+def _compute_tools_structural_hash(tools: list[dict[str, Any]]) -> str:
+    """Compute a fast structural hash of tool specifications."""
+    hasher = hashlib.sha256()
+    for item in tools:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if item.get("type") == "function" or "function" in item else item
+        if not isinstance(fn, dict):
+            continue
+        name_bytes = str(fn.get("name") or "").encode("utf-8")
+        desc_bytes = str(fn.get("description") or "").encode("utf-8")
+        hasher.update(b"N")
+        hasher.update(len(name_bytes).to_bytes(4, "big"))
+        hasher.update(name_bytes)
+        hasher.update(b"D")
+        hasher.update(len(desc_bytes).to_bytes(4, "big"))
+        hasher.update(desc_bytes)
+        params = fn.get("parameters")
+        if isinstance(params, dict):
+            params_bytes = json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            hasher.update(b"P")
+            hasher.update(len(params_bytes).to_bytes(4, "big"))
+            hasher.update(params_bytes)
+    return hasher.hexdigest()
+
+
 def _render_tool_section(tools: list[dict[str, Any]] | None) -> list[str]:
-    """Render the tool bridge preamble and JSON tool schemas."""
+    """Render the tool bridge preamble with cached JSON tool schemas."""
+    global _CACHED_TOOLS_HASH, _CACHED_RENDERED_SECTION
+    if not tools:
+        return []
+
+    struct_hash = _compute_tools_structural_hash(tools)
+    with _TOOL_SECTION_LOCK:
+        if struct_hash == _CACHED_TOOLS_HASH and _CACHED_RENDERED_SECTION:
+            return list(_CACHED_RENDERED_SECTION)
+
     specs = _extract_tool_specs(tools)
     if not specs:
         return []
     schema_json = json.dumps(specs, ensure_ascii=False, separators=(",", ":"))
-    return [
+    rendered = [
         f"[system]\n{_DIRECT_TOOL_BRIDGE_PREAMBLE}\n\nAvailable tools (OpenAI function schema):\n{schema_json}"
     ]
+
+    with _TOOL_SECTION_LOCK:
+        _CACHED_TOOLS_HASH = struct_hash
+        _CACHED_RENDERED_SECTION = rendered
+
+    return list(rendered)
+
+
+def invalidate_tool_section_cache() -> None:
+    """Clear cached tool schemas and rendered sections."""
+    global _CACHED_TOOLS_HASH, _CACHED_RENDERED_SECTION
+    with _TOOL_SECTION_LOCK:
+        _CACHED_TOOLS_HASH = None
+        _CACHED_RENDERED_SECTION = []
 
 
 def _truncate_tool_content(content: str, *, is_historical: bool) -> str:

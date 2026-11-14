@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 if __package__:
     from .process import (
         build_clean_child_env,
+        get_probe_workspace,
         resolve_antigravity_binary,
         setup_isolated_home,
     )
@@ -31,6 +32,7 @@ else:
 
     from process import (  # type: ignore[no-redef]
         build_clean_child_env,
+        get_probe_workspace,
         resolve_antigravity_binary,
         setup_isolated_home,
     )
@@ -87,22 +89,22 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="hermes_agy_usage_") as tmp_dir:
-            isolated_home, _ = setup_isolated_home(tmp_dir)
-            clean_env = build_clean_child_env(isolated_home)
-            res = subprocess.run(
-                [binary, "-p", "/usage", "--output-format", "json"],
-                cwd=tmp_dir,
-                env=clean_env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=_USAGE_TIMEOUT_SECONDS,
-                check=False,
-                **popen_kwargs,
-            )
+        probe_dir = get_probe_workspace()
+        isolated_home, _ = setup_isolated_home(probe_dir)
+        clean_env = build_clean_child_env(isolated_home)
+        res = subprocess.run(
+            [binary, "-p", "/usage", "--output-format", "json"],
+            cwd=str(probe_dir),
+            env=clean_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_USAGE_TIMEOUT_SECONDS,
+            check=False,
+            **popen_kwargs,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("Antigravity `/usage` subprocess failed: %s", exc)
         return None
@@ -118,7 +120,7 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
     if not isinstance(payload, dict):
         return None
 
-    tier = str(
+    raw_tier = (
         payload.get("tier")
         or payload.get("plan")
         or (
@@ -126,8 +128,18 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
             if isinstance(payload.get("command"), dict) and isinstance(payload.get("command", {}).get("data"), dict)
             else None
         )
-        or "Subscription"
-    ).strip()
+    )
+    if isinstance(raw_tier, str) and raw_tier.strip():
+        tier = raw_tier.strip()
+    else:
+        # Dynamic plan inference from groups, buckets, and descriptions in agy 1.5.9
+        full_text = json.dumps(payload).lower()
+        if "ultra" in full_text:
+            tier = "Ultra"
+        elif "gemini 4 argon" in full_text or "gemini-argon" in full_text or " pro " in full_text or "pro plans" in full_text:
+            tier = "Pro"
+        else:
+            tier = "Subscription"
 
     windows: list[AccountUsageWindow] = []
     seen_labels: set[str] = set()

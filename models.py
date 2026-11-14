@@ -13,6 +13,7 @@ from typing import Any
 if __package__:
     from .process import (
         build_clean_child_env,
+        get_probe_workspace,
         resolve_antigravity_binary,
         setup_isolated_home,
     )
@@ -26,6 +27,7 @@ else:
 
     from process import (  # type: ignore[no-redef]
         build_clean_child_env,
+        get_probe_workspace,
         resolve_antigravity_binary,
         setup_isolated_home,
     )
@@ -54,6 +56,7 @@ MODEL_ALIASES: dict[str, str] = {
     "gemini-flash": "gemini-3.8-flash",
     "gemini-pro": "gemini-4-argon",
     "gemini-orchestrator": "gemini-pro-orchestrator-g1-pro",
+    "orchestrator": "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet": "claude-sonnet-5-5",
     "claude-opus": "claude-opus-5-5",
     "gpt-oss": "gpt-oss-120b",
@@ -77,6 +80,68 @@ _CROSS_VERSION_FALLBACKS: dict[str, str] = {
     "claude-opus-4-6-thinking": "claude-opus-5-5",
     "claude-opus-4-6": "claude-opus-5-5",
 }
+
+# Per-model capabilities map for Hermes Core model catalog and badges
+MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "gemini-4-argon": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-4-hydrogen": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-pro-orchestrator-g1-pro": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-3.8-flash": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "claude-opus-5-5": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 200_000,
+        "model_family": "claude",
+    },
+    "claude-sonnet-5-5": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 200_000,
+        "model_family": "claude",
+    },
+    "gpt-oss-120b": {
+        "supports_reasoning": True,
+        "supports_vision": False,
+        "supports_tools": True,
+        "context_window": 128_000,
+        "model_family": "gpt-oss",
+    },
+}
+
+# Automatically register variants with effort suffixes
+for base_id, meta in list(MODEL_CAPABILITIES.items()):
+    for eff in ("low", "medium", "high", "xhigh"):
+        variant_id = f"{base_id}-{eff}"
+        if variant_id not in MODEL_CAPABILITIES:
+            MODEL_CAPABILITIES[variant_id] = dict(meta)
+
+_MODEL_CAPABILITIES = MODEL_CAPABILITIES
 
 
 def _build_models_from_families(families: dict[str, tuple[str, ...]]) -> list[str]:
@@ -112,22 +177,22 @@ def _fetch_dynamic_models(binary: str = "") -> tuple[list[str], dict[str, tuple[
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="hermes_agy_models_") as tmp_dir:
-            isolated_home, _ = setup_isolated_home(tmp_dir)
-            clean_env = build_clean_child_env(isolated_home)
-            res = subprocess.run(
-                [agy_bin, "models"],
-                cwd=tmp_dir,
-                env=clean_env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10.0,
-                check=False,
-                **popen_kwargs,
-            )
+        probe_dir = get_probe_workspace()
+        isolated_home, _ = setup_isolated_home(probe_dir)
+        clean_env = build_clean_child_env(isolated_home)
+        res = subprocess.run(
+            [agy_bin, "models"],
+            cwd=str(probe_dir),
+            env=clean_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10.0,
+            check=False,
+            **popen_kwargs,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("Dynamic model discovery via `agy models` failed: %s", exc)
         return None

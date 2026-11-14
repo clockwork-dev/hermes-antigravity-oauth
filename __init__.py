@@ -10,13 +10,14 @@ from providers import register_provider
 from providers.base import ProviderProfile
 
 if __package__:
-    from .client import AntigravityClient
     from .models import (
         _FALLBACK_FAMILIES,
         _FALLBACK_MODELS,
+        _MODEL_CAPABILITIES,
         DEFAULT_MODEL,
         EFFORT_LEVELS,
         MODEL_ALIASES,
+        MODEL_CAPABILITIES,
         get_annotated_models,
         get_available_models,
         get_model_catalog,
@@ -29,6 +30,7 @@ if __package__:
         check_antigravity_auth,
         check_antigravity_token_file_evidence,
         describe_antigravity_auth_source,
+        invalidate_caches,
         remove_isolated_antigravity_auth,
         resolve_antigravity_binary,
         resolve_hermes_antigravity_home,
@@ -45,13 +47,14 @@ else:
     if _plugin_dir not in sys.path:
         sys.path.insert(0, _plugin_dir)
 
-    from client import AntigravityClient  # type: ignore[no-redef]
     from models import (  # type: ignore[no-redef]
         _FALLBACK_FAMILIES,
         _FALLBACK_MODELS,
+        _MODEL_CAPABILITIES,
         DEFAULT_MODEL,
         EFFORT_LEVELS,
         MODEL_ALIASES,
+        MODEL_CAPABILITIES,
         get_annotated_models,
         get_available_models,
         get_model_catalog,
@@ -64,6 +67,7 @@ else:
         check_antigravity_auth,
         check_antigravity_token_file_evidence,
         describe_antigravity_auth_source,
+        invalidate_caches,
         remove_isolated_antigravity_auth,
         resolve_antigravity_binary,
         resolve_hermes_antigravity_home,
@@ -93,15 +97,36 @@ class AntigravityOAuthProfile(ProviderProfile):
     HERMES_SKIP_ASYNC_WRAP = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        # ProviderProfile declares `auth_handler`, `classify_api_error`, and
-        # `setup_reasoning_efforts` as dataclass fields defaulting to None.
-        if self.__dict__.get("auth_handler") is None:
+        dataclass_fields = getattr(ProviderProfile, "__dataclass_fields__", None)
+        if dataclass_fields is not None:
+            base_kwargs = {k: v for k, v in kwargs.items() if k in dataclass_fields}
+            extra_kwargs = {k: v for k, v in kwargs.items() if k not in dataclass_fields}
+        else:
+            base_kwargs = kwargs
+            extra_kwargs = {}
+
+        super().__init__(*args, **base_kwargs)
+
+        for k, v in extra_kwargs.items():
+            setattr(self, k, v)
+
+        # Ensure required callable hooks are always bound on self
+        if getattr(self, "auth_handler", None) is None:
             self.auth_handler = self._handle_auth
-        if self.__dict__.get("classify_api_error") is None:
+        if getattr(self, "classify_api_error", None) is None:
             self.classify_api_error = self._classify_error
-        if self.__dict__.get("setup_reasoning_efforts") is None:
+        if getattr(self, "setup_reasoning_efforts", None) is None:
             self.setup_reasoning_efforts = self.supported_reasoning_efforts
+        if getattr(self, "account_status", None) is None:
+            self.account_status = self._account_status_card
+        if getattr(self, "picker_catalog", None) is None:
+            self.picker_catalog = self._picker_catalog_hook
+        if getattr(self, "invalidate_caches", None) is None:
+            self.invalidate_caches = self.invalidate_all_caches
+
+    def invalidate_all_caches(self) -> None:
+        """Clear all cached binary paths, keyring auth verdicts, model catalogs, and usage snapshots."""
+        invalidate_caches()
 
     def create_client(
         self,
@@ -109,14 +134,117 @@ class AntigravityOAuthProfile(ProviderProfile):
         *,
         timeout: float | None = None,
         **kwargs: Any,
-    ) -> AntigravityClient:
+    ) -> Any:
+        """Construct an AntigravityClient instance lazily."""
         binary = resolve_antigravity_binary()
-        # Do not use user home as cwd; use None so AntigravityClient creates an isolated tempdir
+        if __package__:
+            from .client import AntigravityClient
+        else:
+            from client import AntigravityClient
         return AntigravityClient(binary=binary, cwd=None, timeout=timeout)
 
-    def external_auth_evidence(self) -> tuple[bool, str]:
+    def _account_status_card(self) -> dict[str, Any]:
+        """Subprocess- and network-free status for the Desktop/Dashboard Accounts tab."""
+        has_token, source = check_antigravity_token_file_evidence()
+        if not has_token:
+            return {"logged_in": False, "source": None}
+
+        return {
+            "logged_in": True,
+            "source": "antigravity_oauth",
+            "source_label": source or "Google Antigravity OAuth Token",
+            "token_preview": "",  # Zero secret exfiltration: empty string
+            "expires_at": None,
+            "has_refresh_token": True,
+        }
+
+    def account_status(self) -> dict[str, Any]:
+        """Subprocess- and network-free status for the Desktop/Dashboard Accounts tab."""
+        return self._account_status_card()
+
+    def external_auth_evidence(self) -> tuple[bool, str | None] | None:
         """Fast subprocess-free check for an OAuth token file on disk."""
-        return check_antigravity_token_file_evidence()
+        has_token, source = check_antigravity_token_file_evidence()
+        return (has_token, source) if has_token else (False, None)
+
+    def refresh_runtime_credentials(self, *, reason: str = "") -> tuple[str, str | None] | None:
+        """Runtime credential refresh hook for Hermes core."""
+        has_token, _ = check_antigravity_token_file_evidence()
+        if has_token:
+            return ("", None)
+        return None
+
+    def is_stale_credential_error(
+        self,
+        *,
+        status_code: int | None = None,
+        message: str = "",
+        **kwargs: Any,
+    ) -> bool:
+        """Determine whether an API error indicates expired or invalid credentials."""
+        msg = (message or "").lower()
+        return any(
+            pat in msg
+            for pat in (
+                "oauth token expired",
+                "unauthenticated",
+                "invalid_grant",
+                "not authenticated",
+                "no google antigravity oauth credentials",
+            )
+        )
+
+    def resolve_aux_model(self, *, vision: bool = False) -> str:
+        """Live cheap model id for auxiliary tasks (compression, titles, summarization)."""
+        return "gemini-3.8-flash"
+
+    def default_vision_model(self) -> str | None:
+        """Provider-specific vision default for multimodal dispatch."""
+        return "gemini-3.8-flash"
+
+    def get_max_tokens(self, model: str | None = None) -> int | None:
+        """Output completion cap per model family."""
+        if not model:
+            return 65536
+        m = model.lower()
+        if "gemini" in m:
+            return 65536
+        if "claude" in m:
+            return 8192
+        if "gpt-oss" in m:
+            return 4096
+        return 65536
+
+    def get_usage_cost(self, model: str, usage: Any = None) -> Any | None:
+        """Subscription models do not incur per-token list prices."""
+        return None
+
+    def normalize_model_id(self, model: str, *, api_key: str = "") -> str | None:
+        """Normalize user-requested model strings by stripping prefixes and resolving aliases."""
+        cleaned = (model or "").strip()
+        for prefix in ("antigravity-oauth/", "antigravity/", "agy/", "antigravity-subscription-directsdk/"):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :].strip()
+                break
+        if not cleaned:
+            return DEFAULT_MODEL
+        _, families = get_model_catalog()
+        base, effort = parse_model_and_effort(cleaned, families=families)
+        resolved_base = resolve_model_family_alias(base, families)
+        if effort:
+            return f"{resolved_base}-{effort}"
+        return resolved_base
+
+    def invalidate_catalog_cache(self) -> None:
+        """Invoked by Hermes Core on /model --refresh."""
+        invalidate_model_catalog_cache()
+        invalidate_caches()
+
+    def _picker_catalog_hook(self, force_refresh: bool = False) -> list[str]:
+        """Catalog hook consulted by Hermes models.py before generic fallback."""
+        if force_refresh:
+            invalidate_model_catalog_cache()
+        return get_available_models()
 
     def missing_credentials_hint(self) -> str:
         """Actionable instructions when Antigravity OAuth credentials are missing."""
@@ -201,6 +329,7 @@ class AntigravityOAuthProfile(ProviderProfile):
                 f"(profile: {hermes_home}) via `{binary} acp --login`..."
             )
             returncode = run_isolated_antigravity_login(binary)
+            invalidate_caches()
             invalidate_model_catalog_cache()
             invalidate_usage_cache()
             if returncode != 0 and not check_antigravity_auth():
@@ -214,6 +343,7 @@ class AntigravityOAuthProfile(ProviderProfile):
             return True
 
         if act == "refresh":
+            invalidate_caches()
             invalidate_model_catalog_cache()
             invalidate_usage_cache()
             source = describe_antigravity_auth_source()
@@ -230,6 +360,7 @@ class AntigravityOAuthProfile(ProviderProfile):
 
         if act in ("logout", "remove"):
             removed = remove_isolated_antigravity_auth()
+            invalidate_caches()
             invalidate_model_catalog_cache()
             invalidate_usage_cache()
             if removed:
@@ -333,121 +464,20 @@ class AntigravityOAuthProfile(ProviderProfile):
         model: str = "",
         **kwargs: Any,
     ) -> dict[str, Any] | None:
-        """Classify Antigravity-specific errors for Hermes failover and recovery.
-
-        Returns a verdict dict for Antigravity-specific patterns, or `None` to defer
-        to Hermes's built-in error classifier pipeline.
-        """
-        msg = f"{error} {message}".lower()
-
-        # 1. Output token cutoff — retryable as server_error WITHOUT compressing prompt context
-        if (
-            "exceeded the output token limit" in msg
-            or "previous response was cut off" in msg
-            or "output token limit" in msg
-        ):
-            return {
-                "reason": "server_error",
-                "retryable": True,
-                "should_compress": False,
-                "should_fallback": False,
-            }
-
-        # 2. Trajectory / context window exhaustion or stream stall under large context
-        if any(
-            pat in msg
-            for pat in (
-                "max_trajectory_tokens",
-                "trajectory token",
-                "subscriber fell behind",
-                "prompt is too long",
-                "context length exceeded",
-                "input exceeds the maximum",
-            )
-        ):
-            return {
-                "reason": "context_overflow",
-                "retryable": True,
-                "should_compress": True,
-                "should_fallback": False,
-            }
-
-        # 3. Subscription AI credit / billing exhaustion
-        if any(
-            pat in msg
-            for pat in (
-                "ai credits balance is too low",
-                "credits balance",
-                "insufficient credits",
-                "quota has been exhausted",
-                "upgrade your plan",
-            )
-        ):
-            return {
-                "reason": "billing",
-                "retryable": False,
-                "should_compress": False,
-                "should_fallback": True,
-            }
-
-        # 4. OAuth / account verification errors
-        if any(
-            pat in msg
-            for pat in (
-                "verify your account",
-                "appeal a terms of service",
-                "terms of service block",
-                "terms of service violation",
-                "oauth token expired",
-                "not authenticated",
-                "no google antigravity oauth credentials",
-                "unauthenticated",
-                "invalid_grant",
-            )
-        ):
-            return {
-                "reason": "auth_permanent",
-                "retryable": False,
-                "should_compress": False,
-                "should_fallback": True,
-            }
-
-        # 5. Model not found / unavailable
-        if any(
-            pat in msg
-            for pat in (
-                "model not found",
-                "unknown model",
-                "unsupported model",
-                "model_not_found",
-            )
-        ):
-            return {
-                "reason": "model_not_found",
-                "retryable": False,
-                "should_compress": False,
-                "should_fallback": True,
-            }
-
-        # 6. Rate limit / capacity exhaustion (429 / RESOURCE_EXHAUSTED)
-        if any(
-            pat in msg
-            for pat in (
-                "resource_exhausted",
-                "exhausted your capacity",
-                "429 too many requests",
-                "ratelimitexceeded",
-                "rate limit",
-            )
-        ):
-            return {
-                "reason": "rate_limit",
-                "retryable": True,
-                "should_compress": False,
-                "should_fallback": True,
-            }
-
-        return None
+        """Classify Antigravity-specific errors for Hermes failover and recovery."""
+        if __package__:
+            from .client import classify_antigravity_error
+        else:
+            from client import classify_antigravity_error
+        return classify_antigravity_error(
+            error,
+            status_code=status_code,
+            error_code=error_code,
+            message=message,
+            body=body,
+            model=model,
+            **kwargs,
+        )
 
     def fetch_account_usage(
         self,
@@ -467,9 +497,15 @@ antigravity_oauth_profile = AntigravityOAuthProfile(
     aliases=PROVIDER_ALIASES,
     display_name="Google Antigravity OAuth",
     description="Use your Google Antigravity subscription via official OAuth CLI (agy)",
+    signup_url="https://antigravity.google/",
     base_url="antigravity://local-oauth-cli",
     api_mode="chat_completions",
     auth_type="external_process",
+    supports_streaming=True,
+    supports_vision=True,
+    supports_vision_tool_messages=True,
+    supports_health_check=False,
+    supports_model_listing=False,
     process_command="agy",
     process_args=("--output-format", "stream-json"),
     process_command_env_vars=("ANTIGRAVITY_BINARY", "AGY_CLI_PATH"),
@@ -477,15 +513,36 @@ antigravity_oauth_profile = AntigravityOAuthProfile(
     model_aliases=dict(MODEL_ALIASES),
     fallback_models=tuple(_FALLBACK_MODELS),
     static_models=tuple(_FALLBACK_MODELS),
-    supports_streaming=True,
-    supports_vision=True,
-    supports_health_check=False,
+    catalog_aliases=True,
+    catalog_credential_files=(
+        "~/.gemini/antigravity-cli/jetski-standalone-oauth-token",
+        "~/.gemini/antigravity-cli/antigravity-oauth-token",
+    ),
+    model_capabilities=dict(MODEL_CAPABILITIES),
+    account_card={
+        "name": "Google Antigravity Subscription",
+        "flow": "external",
+        "cli_command": "hermes auth add antigravity-oauth",
+        "docs_url": "https://antigravity.google",
+    },
     unsupported_response_formats=("json_schema",),
 )
 
 antigravity_profile = antigravity_oauth_profile
 
 register_provider(antigravity_oauth_profile)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy export resolver (PEP 562) to avoid eager loading of client and stream at CLI startup."""
+    if name in ("AntigravityClient", "classify_antigravity_error"):
+        if __package__:
+            from . import client as _client
+        else:
+            import client as _client
+        return getattr(_client, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "AntigravityClient",
@@ -494,18 +551,22 @@ __all__ = [
     "DEFAULT_MODEL",
     "EFFORT_LEVELS",
     "MODEL_ALIASES",
+    "MODEL_CAPABILITIES",
     "PROVIDER_ALIASES",
     "PROVIDER_NAME",
+    "_MODEL_CAPABILITIES",
     "antigravity_oauth_profile",
     "antigravity_profile",
     "build_clean_child_env",
     "check_antigravity_auth",
     "check_antigravity_token_file_evidence",
+    "classify_antigravity_error",
     "describe_antigravity_auth_source",
     "fetch_antigravity_usage",
     "get_annotated_models",
     "get_available_models",
     "get_model_catalog",
+    "invalidate_caches",
     "invalidate_model_catalog_cache",
     "invalidate_usage_cache",
     "parse_model_and_effort",

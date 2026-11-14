@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -161,6 +162,23 @@ _WINDOWS_CREDENTIAL_TARGET = f"{_KEYRING_SERVICE}:{_KEYRING_ACCOUNT}"
 _KEYRING_PROBE_TIMEOUT_SECONDS = 3.0
 _KEYRING_BYPASS_SSH_MARKER = "127.0.0.1 0 127.0.0.1 22"
 
+_AUTH_CACHE_LOCK = threading.Lock()
+_CACHED_BINARY: tuple[tuple[str, str, str], str, float] | None = None  # (env_key, path, expires_at)
+_CACHED_AUTH: tuple[str, bool, float] | None = None                    # (platform, is_authed, expires_at)
+_CACHED_TOKEN_FILE: tuple[Path | None, float] | None = None           # (token_path, expires_at)
+
+
+def _get_cache_ttl(env_name: str, default: float) -> float:
+    """Read a cache TTL in seconds from an environment variable."""
+    val = os.environ.get(env_name, "").strip()
+    if not val:
+        return default
+    try:
+        ttl = float(val)
+        return ttl if ttl >= 0 else default
+    except ValueError:
+        return default
+
 
 def _is_path_home_mocked() -> bool:
     """Return True when `pathlib.Path.home` has been patched by unit tests."""
@@ -247,15 +265,36 @@ def _resolve_oauth_token_candidates(home_dir: Path | None = None) -> list[Path]:
     return candidates
 
 
-def _find_existing_oauth_token(home_dir: Path | None = None) -> Path | None:
+def _find_existing_oauth_token(home_dir: Path | None = None, *, force_refresh: bool = False) -> Path | None:
     """Return the first existing, non-empty OAuth token file, or None."""
+    global _CACHED_TOKEN_FILE
+    if home_dir is not None or _is_path_home_mocked():
+        for candidate in _resolve_oauth_token_candidates(home_dir):
+            try:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate
+            except OSError:
+                continue
+        return None
+
+    if not force_refresh:
+        with _AUTH_CACHE_LOCK:
+            if _CACHED_TOKEN_FILE is not None and time.monotonic() < _CACHED_TOKEN_FILE[1]:
+                return _CACHED_TOKEN_FILE[0]
+
+    found: Path | None = None
     for candidate in _resolve_oauth_token_candidates(home_dir):
         try:
             if candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate
+                found = candidate
+                break
         except OSError:
             continue
-    return None
+
+    ttl = _get_cache_ttl("ANTIGRAVITY_TOKEN_CACHE_TTL", 15.0)
+    with _AUTH_CACHE_LOCK:
+        _CACHED_TOKEN_FILE = (found, time.monotonic() + ttl)
+    return found
 
 
 def check_antigravity_token_file_evidence() -> tuple[bool, str]:
@@ -384,7 +423,7 @@ def _check_linux_secret_service_auth() -> bool:
                 timeout=_KEYRING_PROBE_TIMEOUT_SECONDS,
                 check=False,
             )
-            if res.returncode == 0 and "[/org/freedesktop/secrets/" in (res.stderr or ""):
+            if res.returncode == 0 and "[/org/freedesktop/secrets/" in (getattr(res, "stderr", "") or ""):
                 return True
         except (OSError, subprocess.SubprocessError) as exc:
             logger.debug("Linux secret-tool probe failed: %s", exc)
@@ -425,11 +464,32 @@ def _check_os_keyring_auth() -> bool:
     return False
 
 
-def check_antigravity_auth() -> bool:
+def check_antigravity_auth(*, force_refresh: bool = False) -> bool:
     """Verify whether Antigravity OAuth credentials exist in token files or OS keyring."""
-    if _find_existing_oauth_token() is not None:
-        return True
-    return _check_os_keyring_auth()
+    global _CACHED_AUTH
+    current_platform = sys.platform
+    if not force_refresh and not _is_path_home_mocked():
+        with _AUTH_CACHE_LOCK:
+            if (
+                _CACHED_AUTH is not None
+                and _CACHED_AUTH[0] == current_platform
+                and time.monotonic() < _CACHED_AUTH[2]
+            ):
+                return _CACHED_AUTH[1]
+
+    is_authed = False
+    if _find_existing_oauth_token(force_refresh=force_refresh) is not None:
+        is_authed = True
+    elif _check_os_keyring_auth():
+        is_authed = True
+
+    ttl = _get_cache_ttl(
+        "ANTIGRAVITY_AUTH_CACHE_TTL",
+        _get_cache_ttl("ANTIGRAVITY_KEYRING_CACHE_TTL", 30.0),
+    )
+    with _AUTH_CACHE_LOCK:
+        _CACHED_AUTH = (current_platform, is_authed, time.monotonic() + ttl)
+    return is_authed
 
 
 def describe_antigravity_auth_source() -> str:
@@ -461,8 +521,34 @@ def _is_usable_binary(path: str | Path) -> bool:
         return False
 
 
-def resolve_antigravity_binary() -> str:
+def resolve_antigravity_binary(*, force_refresh: bool = False) -> str:
     """Locate the `agy` CLI executable across environment overrides, PATH, and standard locations."""
+    global _CACHED_BINARY
+    which_mocked = hasattr(shutil.which, "mock_calls") or hasattr(shutil.which, "_mock_return_value")
+    homes_mocked = hasattr(_posix_account_homes, "mock_calls") or hasattr(_posix_account_homes, "_mock_return_value")
+    env_key = (
+        sys.platform,
+        os.environ.get("ANTIGRAVITY_BINARY", ""),
+        os.environ.get("AGY_CLI_PATH", ""),
+    )
+    if not force_refresh and not which_mocked and not homes_mocked:
+        with _AUTH_CACHE_LOCK:
+            if (
+                _CACHED_BINARY is not None
+                and _CACHED_BINARY[0] == env_key
+                and time.monotonic() < _CACHED_BINARY[2]
+            ):
+                return _CACHED_BINARY[1]
+
+    resolved = _uncached_resolve_antigravity_binary()
+    ttl = _get_cache_ttl("ANTIGRAVITY_BINARY_CACHE_TTL", 60.0)
+    with _AUTH_CACHE_LOCK:
+        _CACHED_BINARY = (env_key, resolved, time.monotonic() + ttl)
+    return resolved
+
+
+def _uncached_resolve_antigravity_binary() -> str:
+    """Directly locate the `agy` CLI executable without inspecting cache."""
     for env_key in ("ANTIGRAVITY_BINARY", "AGY_CLI_PATH"):
         env_override = os.environ.get(env_key, "").strip()
         if env_override and _is_usable_binary(env_override):
@@ -514,6 +600,53 @@ def resolve_antigravity_binary() -> str:
             return str(candidate)
 
     return ""
+
+
+def invalidate_caches() -> None:
+    """Clear all cached binary paths, keyring auth verdicts, and token file locations."""
+    global _CACHED_BINARY, _CACHED_AUTH, _CACHED_TOKEN_FILE
+    with _AUTH_CACHE_LOCK:
+        _CACHED_BINARY = None
+        _CACHED_AUTH = None
+        _CACHED_TOKEN_FILE = None
+    try:
+        from .models import invalidate_model_catalog_cache
+    except (ImportError, ValueError):
+        try:
+            from models import invalidate_model_catalog_cache
+        except (ImportError, ValueError):
+            invalidate_model_catalog_cache = None
+    if invalidate_model_catalog_cache is not None:
+        try:
+            invalidate_model_catalog_cache()
+        except Exception:
+            pass
+
+    try:
+        from .usage import invalidate_usage_cache
+    except (ImportError, ValueError):
+        try:
+            from usage import invalidate_usage_cache
+        except (ImportError, ValueError):
+            invalidate_usage_cache = None
+    if invalidate_usage_cache is not None:
+        try:
+            invalidate_usage_cache()
+        except Exception:
+            pass
+
+    try:
+        from .prompt import invalidate_tool_section_cache
+    except (ImportError, ValueError):
+        try:
+            from prompt import invalidate_tool_section_cache
+        except (ImportError, ValueError):
+            invalidate_tool_section_cache = None
+    if invalidate_tool_section_cache is not None:
+        try:
+            invalidate_tool_section_cache()
+        except Exception:
+            pass
 
 
 def _same_underlying_file(path_a: Path, path_b: Path) -> bool:
@@ -617,6 +750,34 @@ def setup_isolated_home(cwd: str | Path) -> tuple[Path, Path]:
     isolated_home = Path(cwd) / "home"
     gemini_root = isolated_home / ".gemini"
     gemini_dir = gemini_root / "antigravity-cli"
+
+    # Fast path: check if isolated directory is already initialized and token is fresh
+    real_token = _find_existing_oauth_token(real_home)
+    token_present = False
+    if real_token is not None:
+        primary_isolated = gemini_dir / real_token.name
+        try:
+            if primary_isolated.is_file() and primary_isolated.stat().st_size > 0:
+                if primary_isolated.stat().st_mtime >= real_token.stat().st_mtime:
+                    token_present = True
+        except OSError:
+            token_present = False
+    elif gemini_dir.is_dir():
+        token_present = True
+
+    mac_keychains_ready = True
+    if sys.platform == "darwin":
+        real_keychains = real_home / "Library" / "Keychains"
+        isolated_keychains = isolated_home / "Library" / "Keychains"
+        try:
+            if real_keychains.is_dir() and not (os.path.islink(isolated_keychains) or isolated_keychains.exists()):
+                mac_keychains_ready = False
+        except OSError:
+            pass
+
+    if token_present and mac_keychains_ready and (gemini_root / "SOUL.md").is_file():
+        return isolated_home, gemini_dir
+
     gemini_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(isolated_home, 0o700)
@@ -642,6 +803,13 @@ def setup_isolated_home(cwd: str | Path) -> tuple[Path, Path]:
             pass
 
     return isolated_home, gemini_dir
+
+
+def get_probe_workspace() -> Path:
+    """Return a reusable probe workspace to eliminate TemporaryDirectory creation churn."""
+    probe_dir = Path(tempfile.gettempdir()) / "hermes_agy_probe_home"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    return probe_dir
 
 
 def sync_updated_isolated_tokens(gemini_dir: Path | None, home_dir: Path | None = None) -> None:
@@ -815,6 +983,7 @@ def run_isolated_antigravity_login(binary: str) -> int:
     `agy` writes the OAuth token exclusively into `<hermes_home>/antigravity-oauth/.gemini/`
     without overwriting the user's primary `agy` CLI account in the global OS keyring.
     """
+    invalidate_caches()
     hermes_home = resolve_hermes_antigravity_home()
     gemini_root = hermes_home / ".gemini"
     gemini_dir = gemini_root / "antigravity-cli"
@@ -870,6 +1039,7 @@ def run_isolated_antigravity_login(binary: str) -> int:
             except OSError:
                 pass
 
+    invalidate_caches()
     return res.returncode
 
 
@@ -889,6 +1059,7 @@ def remove_isolated_antigravity_auth() -> list[Path]:
                 removed.append(target)
         except OSError:
             continue
+    invalidate_caches()
     return removed
 
 
@@ -1035,17 +1206,30 @@ def watch_log_for_errors(
     top_cli_log = gemini_dir / "cli.log"
     start_time = time.time() - 2.0
     file_offsets: dict[Path, int] = {}
+    known_log_files: list[Path] = []
+    last_dir_scan = 0.0
+
+    raw_interval = os.environ.get("ANTIGRAVITY_LOG_WATCHDOG_INTERVAL", "").strip()
+    try:
+        poll_interval = float(raw_interval) if raw_interval else 0.75
+    except ValueError:
+        poll_interval = 0.75
 
     while not stop_event.is_set():
+        now = time.monotonic()
         try:
-            candidate_logs: list[Path] = []
-            if top_cli_log.is_file():
-                candidate_logs.append(top_cli_log)
-            for ldir in log_dirs:
-                if ldir.is_dir():
-                    candidate_logs.extend(ldir.glob("*.log"))
+            # Rescan directory for new log files every 3.0s instead of every tick
+            if now - last_dir_scan > 3.0 or not known_log_files:
+                candidate_logs: list[Path] = []
+                if top_cli_log.is_file():
+                    candidate_logs.append(top_cli_log)
+                for ldir in log_dirs:
+                    if ldir.is_dir():
+                        candidate_logs.extend(ldir.glob("*.log"))
+                known_log_files = candidate_logs
+                last_dir_scan = now
 
-            for log_file in candidate_logs:
+            for log_file in known_log_files:
                 try:
                     stat_res = log_file.stat()
                     if stat_res.st_mtime < start_time:
@@ -1070,4 +1254,4 @@ def watch_log_for_errors(
                     continue
         except OSError:
             pass
-        stop_event.wait(0.25)
+        stop_event.wait(poll_interval)

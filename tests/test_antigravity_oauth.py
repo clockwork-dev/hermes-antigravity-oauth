@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ parse_model_and_effort = pkg.parse_model_and_effort
 resolve_antigravity_binary = pkg.resolve_antigravity_binary
 resolve_model_family_alias = pkg.resolve_model_family_alias
 setup_isolated_home = pkg.setup_isolated_home
+DEFAULT_MODEL = pkg.DEFAULT_MODEL
 
 client_mod = sys.modules["hermes_antigravity_oauth.client"]
 models_mod = sys.modules["hermes_antigravity_oauth.models"]
@@ -176,6 +178,11 @@ class ProviderRegistrationAndHooksTests(unittest.TestCase):
 
 
 class ZeroExfiltrationAuthAndEnvironmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        process_mod.invalidate_caches()
+
+    def tearDown(self) -> None:
+        process_mod.invalidate_caches()
     def test_token_file_detection_and_isolated_home_linking(self) -> None:
         with tempfile.TemporaryDirectory() as fake_home, tempfile.TemporaryDirectory() as ws:
             gemini_dir = Path(fake_home) / ".gemini" / "antigravity-cli"
@@ -253,6 +260,7 @@ class ZeroExfiltrationAuthAndEnvironmentTests(unittest.TestCase):
             cmd_args = mock_run.call_args[0][0]
             self.assertIn("/list:gemini:antigravity", cmd_args[1])
 
+        process_mod.invalidate_caches()
         # macOS security probe (must NOT pass -w or -g)
         with (
             patch.object(process_mod.sys, "platform", "darwin"),
@@ -267,6 +275,7 @@ class ZeroExfiltrationAuthAndEnvironmentTests(unittest.TestCase):
             self.assertNotIn("-g", cmd_args)
             self.assertEqual(mock_run.call_args[1]["stdout"], subprocess.DEVNULL)
 
+        process_mod.invalidate_caches()
         # Linux secret-tool probe (must bind stdout=DEVNULL and inspect stderr only)
         with (
             patch.object(process_mod.sys, "platform", "linux"),
@@ -886,6 +895,774 @@ class CrossPlatformLinuxAndWindowsTests(unittest.TestCase):
                 )
 
 
+class NativeHermesIntegrationTests(unittest.TestCase):
+    def test_account_card_and_status_structure(self) -> None:
+        self.assertIsInstance(antigravity_oauth_profile.account_card, dict)
+        self.assertEqual(antigravity_oauth_profile.account_card.get("name"), "Google Antigravity Subscription")
+        self.assertEqual(antigravity_oauth_profile.account_card.get("flow"), "external")
+        self.assertEqual(antigravity_oauth_profile.account_card.get("cli_command"), "hermes auth add antigravity-oauth")
+        self.assertEqual(antigravity_oauth_profile.account_card.get("docs_url"), "https://antigravity.google")
+
+        # When token is present
+        with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(True, "Isolated token")):
+            st = antigravity_oauth_profile.account_status()
+            self.assertTrue(st["logged_in"])
+            self.assertEqual(st["source"], "antigravity_oauth")
+            self.assertEqual(st["source_label"], "Isolated token")
+            self.assertEqual(st["token_preview"], "")
+            self.assertIsNone(st["expires_at"])
+            self.assertTrue(st["has_refresh_token"])
+
+        # When token is absent
+        with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(False, None)):
+            st = antigravity_oauth_profile.account_status()
+            self.assertFalse(st["logged_in"])
+            self.assertIsNone(st["source"])
+
+    def test_model_capabilities_and_metadata(self) -> None:
+        caps = antigravity_oauth_profile.model_capabilities
+        self.assertIsInstance(caps, dict)
+        self.assertIn("gemini-4-argon", caps)
+        self.assertIn("gemini-4-hydrogen", caps)
+        self.assertIn("gemini-4-hydrogen-xhigh", caps)
+        self.assertIn("gemini-pro-orchestrator-g1-pro", caps)
+        self.assertIn("gemini-3.8-flash", caps)
+        self.assertIn("claude-opus-5-5", caps)
+        self.assertIn("gpt-oss-120b", caps)
+
+        self.assertTrue(caps["gemini-4-hydrogen"]["supports_reasoning"])
+        self.assertTrue(caps["gemini-4-hydrogen"]["supports_vision"])
+        self.assertEqual(caps["gemini-4-hydrogen"]["context_window"], 1_000_000)
+        self.assertEqual(caps["claude-opus-5-5"]["context_window"], 200_000)
+        self.assertEqual(caps["gpt-oss-120b"]["context_window"], 128_000)
+        self.assertFalse(caps["gpt-oss-120b"]["supports_vision"])
+
+    def test_auxiliary_and_vision_hooks(self) -> None:
+        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(), "gemini-3.8-flash")
+        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(vision=True), "gemini-3.8-flash")
+        self.assertEqual(antigravity_oauth_profile.default_vision_model(), "gemini-3.8-flash")
+        self.assertEqual(antigravity_oauth_profile.get_max_tokens("gemini-4-hydrogen"), 65536)
+        self.assertEqual(antigravity_oauth_profile.get_max_tokens("claude-sonnet-5-5"), 8192)
+        self.assertEqual(antigravity_oauth_profile.get_max_tokens("gpt-oss-120b"), 4096)
+        self.assertEqual(antigravity_oauth_profile.get_max_tokens(None), 65536)
+        self.assertIsNone(antigravity_oauth_profile.get_usage_cost("gemini-4-hydrogen", None))
+
+    def test_thinking_tokens_usage_capture(self) -> None:
+        lines = [
+            json.dumps({
+                "type": "step_update",
+                "step_update": {
+                    "step_type": "agent_response",
+                    "text_delta": "Sky is blue.",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "output_tokens": 50,
+                        "thinking_tokens": 40,
+                    },
+                },
+            }),
+            json.dumps({
+                "type": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "response": "Sky is blue.",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "output_tokens": 50,
+                        "thinking_tokens": 40,
+                    },
+                },
+            }),
+        ]
+        proc = _FakePopen(lines)
+        stream = stream_mod.AntigravityStream(proc, "gemini-4-hydrogen-high")
+        comp = stream_mod.collect_stream_completion(stream, "gemini-4-hydrogen-high")
+        # completion_tokens must be max(output_tokens, reasoning_tokens) == 50, not 50 + 40 = 90
+        self.assertEqual(comp.usage.output_tokens, 50)
+        self.assertEqual(comp.usage.reasoning_tokens, 40)
+        self.assertEqual(comp.usage.completion_tokens, 50)
+        self.assertEqual(comp.usage.completion_tokens_details.reasoning_tokens, 40)
+        self.assertEqual(comp.usage.prompt_tokens, 1000)
+        self.assertEqual(comp.usage.total_tokens, 1050)
+
+    def test_multimodal_message_rendering_safe(self) -> None:
+        render = prompt_mod._render_message_content
+        self.assertEqual(render(None), "")
+        self.assertEqual(render("Simple text"), "Simple text")
+        self.assertEqual(render({"text": "Dict text"}), "Dict text")
+
+        multimodal = [
+            {"type": "text", "text": "Describe this:"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="}},
+            {"type": "image_url", "image_url": "https://example.com/photo.jpg"},
+        ]
+        rendered = render(multimodal)
+        self.assertIn("Describe this:", rendered)
+        self.assertIn("[Attached image/png image]", rendered)
+        self.assertIn("[Attached image: https://example.com/photo.jpg]", rendered)
+        self.assertNotIn("iVBORw0KGgoAAAANSUhEUg", rendered)
+
+    def test_normalize_model_id_hook(self) -> None:
+        norm = antigravity_oauth_profile.normalize_model_id
+        self.assertEqual(norm(""), DEFAULT_MODEL)
+        self.assertEqual(norm("antigravity-oauth/gemini-argon"), "gemini-4-argon")
+        self.assertEqual(norm("antigravity/gemini-hydrogen-xhigh"), "gemini-4-hydrogen-xhigh")
+        self.assertEqual(norm("agy/orchestrator"), "gemini-pro-orchestrator-g1-pro")
+        self.assertEqual(norm("gemini-flash-low"), "gemini-3.8-flash-low")
+        self.assertEqual(norm("claude-sonnet"), "claude-sonnet-5-5")
+
+    def test_invalidate_catalog_cache_hook(self) -> None:
+        with patch.object(pkg, "invalidate_model_catalog_cache") as mock_inval:
+            antigravity_oauth_profile.invalidate_catalog_cache()
+            mock_inval.assert_called_once()
+
+    def test_picker_catalog_hook(self) -> None:
+        with patch.object(pkg, "get_available_models", return_value=["gemini-4-argon", "gemini-3.8-flash"]):
+            models = antigravity_oauth_profile.picker_catalog()
+            self.assertEqual(models, ["gemini-4-argon", "gemini-3.8-flash"])
+
+    def test_error_classifier_comprehensive_patterns(self) -> None:
+        classify = antigravity_oauth_profile.classify_api_error
+        # 1. server_error
+        res = classify(RuntimeError("exceeded the output token limit"))
+        self.assertEqual(res["reason"], "server_error")
+        self.assertTrue(res["retryable"])
+        self.assertFalse(res["should_compress"])
+
+        # 2. context_overflow
+        res = classify(RuntimeError("prompt is too long for trajectory"))
+        self.assertEqual(res["reason"], "context_overflow")
+        self.assertTrue(res["retryable"])
+        self.assertTrue(res["should_compress"])
+
+        # 3. billing
+        res = classify(RuntimeError("weekly quota exhausted"))
+        self.assertEqual(res["reason"], "billing")
+        self.assertFalse(res["retryable"])
+        self.assertTrue(res["should_fallback"])
+
+        # 4. auth_permanent
+        res = classify(RuntimeError("oauth token expired"))
+        self.assertEqual(res["reason"], "auth_permanent")
+        self.assertFalse(res["retryable"])
+        self.assertTrue(res["should_fallback"])
+
+        # 5. model_not_found
+        res = classify(RuntimeError("model not found in catalog"))
+        self.assertEqual(res["reason"], "model_not_found")
+        self.assertFalse(res["retryable"])
+        self.assertTrue(res["should_fallback"])
+
+        # 6. rate_limit
+        res = classify(RuntimeError("exhausted your capacity (429)"))
+        self.assertEqual(res["reason"], "rate_limit")
+        self.assertTrue(res["retryable"])
+        self.assertTrue(res["should_fallback"])
+
+    def test_dataclass_kwargs_filtering_backcompat(self) -> None:
+        # Simulate passing extra future kwargs that do not exist on ProviderProfile
+        custom_prof = AntigravityOAuthProfile(
+            name="antigravity-custom",
+            extra_future_argument_unknown_to_older_hermes="test_val",
+        )
+        self.assertEqual(custom_prof.name, "antigravity-custom")
+        self.assertEqual(getattr(custom_prof, "extra_future_argument_unknown_to_older_hermes", None), "test_val")
+
+    def test_external_auth_and_runtime_credentials(self) -> None:
+        with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(True, "token_file")):
+            evidence = antigravity_oauth_profile.external_auth_evidence()
+            self.assertEqual(evidence, (True, "token_file"))
+            creds = antigravity_oauth_profile.refresh_runtime_credentials()
+            self.assertEqual(creds, ("", None))
+
+        with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(False, None)):
+            evidence = antigravity_oauth_profile.external_auth_evidence()
+            self.assertEqual(evidence, (False, None))
+            creds = antigravity_oauth_profile.refresh_runtime_credentials()
+            self.assertIsNone(creds)
+
+        self.assertTrue(antigravity_oauth_profile.is_stale_credential_error(message="oauth token expired"))
+        self.assertFalse(antigravity_oauth_profile.is_stale_credential_error(message="some transient 500 error"))
+
+
+class Stage4PerformanceOptimizationTests(unittest.TestCase):
+    def test_binary_and_keyring_caching_and_invalidation(self) -> None:
+        process_mod.invalidate_caches()
+
+        # 1. Binary path caching
+        with patch.object(process_mod, "_uncached_resolve_antigravity_binary", return_value="/mock/path/agy") as mock_res:
+            res1 = process_mod.resolve_antigravity_binary()
+            res2 = process_mod.resolve_antigravity_binary()
+            self.assertEqual(res1, "/mock/path/agy")
+            self.assertEqual(res2, "/mock/path/agy")
+            self.assertEqual(mock_res.call_count, 1)
+
+        # Invalidate caches -> re-queries resolution
+        process_mod.invalidate_caches()
+        with patch.object(process_mod, "_uncached_resolve_antigravity_binary", return_value="/mock/path/agy_v2") as mock_res:
+            res3 = process_mod.resolve_antigravity_binary()
+            self.assertEqual(res3, "/mock/path/agy_v2")
+            self.assertEqual(mock_res.call_count, 1)
+
+        # 2. Keyring auth caching
+        process_mod.invalidate_caches()
+        with (
+            patch.object(process_mod, "_find_existing_oauth_token", return_value=None),
+            patch.object(process_mod, "_check_os_keyring_auth", return_value=True) as mock_keyring,
+        ):
+            auth1 = process_mod.check_antigravity_auth()
+            auth2 = process_mod.check_antigravity_auth()
+            self.assertTrue(auth1)
+            self.assertTrue(auth2)
+            self.assertEqual(mock_keyring.call_count, 1)
+
+            # Invalidate caches -> re-queries probe
+            process_mod.invalidate_caches()
+            auth3 = process_mod.check_antigravity_auth()
+            self.assertTrue(auth3)
+            self.assertEqual(mock_keyring.call_count, 2)
+
+        # 3. Strict Zero Secret Exfiltration: cache stores only booleans/paths, never tokens
+        with process_mod._AUTH_CACHE_LOCK:
+            if process_mod._CACHED_AUTH is not None:
+                self.assertIsInstance(process_mod._CACHED_AUTH[0], str)
+                self.assertIsInstance(process_mod._CACHED_AUTH[1], bool)
+                self.assertIsInstance(process_mod._CACHED_AUTH[2], float)
+                self.assertNotIn("secret", str(process_mod._CACHED_AUTH))
+                self.assertNotIn("token", str(process_mod._CACHED_AUTH).lower())
+            if process_mod._CACHED_BINARY is not None:
+                self.assertIsInstance(process_mod._CACHED_BINARY[1], str)
+
+    def test_message_fingerprint_sha256_collision_resistance(self) -> None:
+        prefix_600 = "a" * 600
+        msg1 = {"role": "user", "content": prefix_600 + "suffix_1"}
+        msg2 = {"role": "user", "content": prefix_600 + "suffix_2"}
+        fp1 = AntigravityClient._message_fingerprints([msg1])
+        fp2 = AntigravityClient._message_fingerprints([msg2])
+        self.assertNotEqual(fp1, fp2)
+
+        # Assistant messages differing only by tool_calls
+        msg_a = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'},
+                }
+            ],
+        }
+        msg_b = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path":"b.txt"}'},
+                }
+            ],
+        }
+        fp_a = AntigravityClient._message_fingerprints([msg_a])
+        fp_b = AntigravityClient._message_fingerprints([msg_b])
+        self.assertNotEqual(fp_a, fp_b)
+
+        # Tool response messages differing by tool_call_id
+        tool_res1 = {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": "same output"}
+        tool_res2 = {"role": "tool", "tool_call_id": "c2", "name": "read_file", "content": "same output"}
+        fp_t1 = AntigravityClient._message_fingerprints([tool_res1])
+        fp_t2 = AntigravityClient._message_fingerprints([tool_res2])
+        self.assertNotEqual(fp_t1, fp_t2)
+
+    def test_tool_section_caching_and_mutation(self) -> None:
+        from prompt import _render_tool_section, invalidate_tool_section_cache
+
+        invalidate_tool_section_cache()
+        tools1 = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "Lookup entity",
+                    "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+                },
+            }
+        ]
+        res1 = _render_tool_section(tools1)
+        self.assertEqual(len(res1), 1)
+        self.assertIn("lookup", res1[0])
+
+        # Same object identity -> level 1 cache hit (same string object)
+        res2 = _render_tool_section(tools1)
+        self.assertIs(res1[0], res2[0])
+
+        # New list object with identical content -> level 2 structural hash hit
+        tools1_copy = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "Lookup entity",
+                    "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+                },
+            }
+        ]
+        res3 = _render_tool_section(tools1_copy)
+        self.assertEqual(res1[0], res3[0])
+
+        # Mutated tools list -> cache detects change and renders new schema
+        tools2 = [
+            *tools1,
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_output",
+                    "description": "Write data",
+                    "parameters": {"type": "object", "properties": {"d": {"type": "string"}}},
+                },
+            },
+        ]
+        res4 = _render_tool_section(tools2)
+        self.assertNotEqual(res1[0], res4[0])
+        self.assertIn("write_output", res4[0])
+
+    def test_multiturn_delta_routes_to_persistent_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "agy"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            client = AntigravityClient(binary=str(fake_bin), cwd=tmp)
+
+            oneshot_called = False
+            def _fake_oneshot(*args, **kwargs):
+                nonlocal oneshot_called
+                oneshot_called = True
+                fake = _FakePopen([])
+                return fake, SimpleNamespace(get_output=lambda: ""), Path(tmp)
+
+            client._spawn_oneshot = _fake_oneshot
+
+            turn1_lines = [
+                json.dumps({"event": "init", "init": {"session_id": "conv-test-123"}}),
+                json.dumps({"event": "step_update", "step_update": {"text_delta": "Hello! How can I help?"}}),
+                json.dumps({"event": "result", "result": {"is_error": False, "stop_reason": "end_turn"}}),
+            ]
+            turn1_proc = _FakePopen(turn1_lines)
+
+            # Turn 1: Fresh conversation
+            with (
+                patch.object(client_mod, "check_antigravity_auth", return_value=True),
+                patch.object(client_mod, "popen_isolated_session", return_value=turn1_proc),
+            ):
+                resp1 = client.chat.completions.create(
+                    model="gemini-3.8-flash-high",
+                    messages=[{"role": "user", "content": "Hi"}],
+                    stream=False,
+                )
+                self.assertIn("Hello", resp1.choices[0].message.content)
+
+            self.assertEqual(client._conversation_id, "conv-test-123")
+            self.assertFalse(oneshot_called)
+
+            # Turn 2: Follow-up message resuming conv-test-123
+            turn2_lines = [
+                json.dumps({"event": "step_update", "step_update": {"text_delta": "I can help with coding."}}),
+                json.dumps({"event": "result", "result": {"is_error": False, "stop_reason": "end_turn"}}),
+            ]
+            turn2_proc = _FakePopen(turn2_lines)
+
+            # Set the persistent worker mock as active and compatible
+            client._worker_proc = turn2_proc
+            client._worker_stderr = SimpleNamespace(get_output=lambda: "")
+            client._worker_model = "gemini-3.8-flash-high"
+            client._worker_effort = None
+            client._worker_gemini_dir = Path(tmp)
+
+            written_lines: list[str] = []
+            turn2_proc.stdin = SimpleNamespace(
+                write=lambda s: written_lines.append(s),
+                flush=lambda: None,
+                close=lambda: None,
+            )
+
+            with patch.object(client_mod, "check_antigravity_auth", return_value=True):
+                resp2 = client.chat.completions.create(
+                    model="gemini-3.8-flash-high",
+                    messages=[
+                        {"role": "user", "content": "Hi"},
+                        {"role": "assistant", "content": "Hello! How can I help?"},
+                        {"role": "user", "content": "Can you code?"},
+                    ],
+                    stream=False,
+                )
+                self.assertIn("coding", resp2.choices[0].message.content)
+
+            # Turn 2 wrote delta prompt directly to persistent worker stdin rather than spawning oneshot!
+            self.assertFalse(oneshot_called)
+            self.assertTrue(len(written_lines) >= 1)
+            parsed_event = json.loads(written_lines[0].strip())
+            self.assertEqual(parsed_event.get("event"), "user")
+            self.assertIn("Can you code?", parsed_event["message"]["content"])
+
+    def test_lazy_import_speed_and_pep562_getattr(self) -> None:
+        client_cls = getattr(pkg, "AntigravityClient")
+        self.assertIsNotNone(client_cls)
+        self.assertEqual(client_cls.__name__, "AntigravityClient")
+
+        err_classifier = getattr(pkg, "classify_antigravity_error")
+        self.assertTrue(callable(err_classifier))
+        classified = err_classifier(RuntimeError("oauth token expired"))
+        self.assertEqual(classified["reason"], "auth_permanent")
+
+        with self.assertRaises(AttributeError):
+            getattr(pkg, "non_existent_attribute_xyz")
+
+    def test_stream_tag_prefix_tail_fast_bypass(self) -> None:
+        from stream import _longest_tag_prefix_Tail, _TOOL_CALL_OPEN
+
+        self.assertEqual(_longest_tag_prefix_Tail("normal text without brackets", _TOOL_CALL_OPEN), 0)
+        self.assertEqual(_longest_tag_prefix_Tail("some text <tool", _TOOL_CALL_OPEN), 5)
+        self.assertEqual(_longest_tag_prefix_Tail("some text <tool_call>", _TOOL_CALL_OPEN), 0)
+        self.assertEqual(_longest_tag_prefix_Tail("some text <", _TOOL_CALL_OPEN), 1)
+
+    def test_watchdog_interval_and_caching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gemini_dir = Path(tmp)
+            stop_evt = threading.Event()
+            errors: list[str] = []
+
+            with patch.dict(os.environ, {"ANTIGRAVITY_LOG_WATCHDOG_INTERVAL": "0.05"}):
+                th = threading.Thread(
+                    target=process_mod.watch_log_for_errors,
+                    args=(gemini_dir, stop_evt, errors),
+                )
+                th.start()
+                time.sleep(0.1)
+                cli_log = gemini_dir / "cli.log"
+                cli_log.write_text("ERROR: RESOURCE_EXHAUSTED quota exceeded\n", encoding="utf-8")
+                time.sleep(0.2)
+                stop_evt.set()
+                th.join(timeout=1.0)
+
+            self.assertTrue(len(errors) >= 1)
+            self.assertIn("RESOURCE_EXHAUSTED", errors[0])
+
+
+class Stage5HardeningAndInvariantTests(unittest.TestCase):
+    def setUp(self) -> None:
+        process_mod.invalidate_caches()
+
+    def test_account_status_strictly_subprocess_and_network_free(self) -> None:
+        """Verify account_status() never invokes subprocesses or network, and returns empty token_preview."""
+        with (
+            patch("subprocess.run", side_effect=AssertionError("subprocess.run called")),
+            patch("subprocess.Popen", side_effect=AssertionError("subprocess.Popen called")),
+            patch("urllib.request.urlopen", side_effect=AssertionError("urllib called")),
+            patch("socket.socket", side_effect=AssertionError("socket created")),
+        ):
+            # 1. With token present
+            with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(True, "Isolated token")):
+                status = antigravity_oauth_profile.account_status()
+                self.assertTrue(status["logged_in"])
+                self.assertEqual(status["source"], "antigravity_oauth")
+                self.assertEqual(status["source_label"], "Isolated token")
+                self.assertEqual(status["token_preview"], "")
+                self.assertIsNone(status["expires_at"])
+                self.assertTrue(status["has_refresh_token"])
+
+            # 2. With token absent
+            with patch.object(pkg, "check_antigravity_token_file_evidence", return_value=(False, None)):
+                status = antigravity_oauth_profile.account_status()
+                self.assertFalse(status["logged_in"])
+                self.assertIsNone(status["source"])
+
+
+    def test_gemini_4_hydrogen_and_orchestrator_capabilities_exhaustive(self) -> None:
+        """Verify model capabilities for all variants of gemini-4-hydrogen and gemini-pro-orchestrator-g1-pro."""
+        caps = antigravity_oauth_profile.model_capabilities
+        for effort in ("low", "medium", "high", "xhigh"):
+            variant = f"gemini-4-hydrogen-{effort}"
+            self.assertIn(variant, caps)
+            self.assertTrue(caps[variant]["supports_reasoning"])
+            self.assertTrue(caps[variant]["supports_vision"])
+            self.assertTrue(caps[variant]["supports_tools"])
+            self.assertEqual(caps[variant]["context_window"], 1_000_000)
+            self.assertEqual(caps[variant]["model_family"], "gemini")
+
+        # Orchestrator
+        orch = "gemini-pro-orchestrator-g1-pro"
+        self.assertIn(orch, caps)
+        self.assertTrue(caps[orch]["supports_reasoning"])
+        self.assertTrue(caps[orch]["supports_tools"])
+        self.assertEqual(caps[orch]["context_window"], 1_000_000)
+        self.assertEqual(caps[orch]["model_family"], "gemini")
+
+        # Fallback families and effort levels
+        self.assertIn("gemini-4-hydrogen", models_mod._FALLBACK_FAMILIES)
+        self.assertEqual(
+            models_mod._FALLBACK_FAMILIES["gemini-4-hydrogen"],
+            ("low", "medium", "high", "xhigh"),
+        )
+        self.assertIn("gemini-pro-orchestrator-g1-pro", models_mod._FALLBACK_FAMILIES)
+        self.assertEqual(models_mod._FALLBACK_FAMILIES["gemini-pro-orchestrator-g1-pro"], ())
+        for eff in ("low", "medium", "high", "xhigh", "max"):
+            self.assertIn(eff, models_mod.EFFORT_LEVELS)
+
+    def test_zero_secret_exfiltration_probes_and_descriptions(self) -> None:
+        """Verify OS keyring probes and auth descriptions never leak secret material."""
+        # Windows probe
+        with (
+            patch.object(process_mod.sys, "platform", "win32"),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = SimpleNamespace(returncode=0, stdout="Target: gemini:antigravity\nType: Generic")
+            self.assertTrue(process_mod._check_os_keyring_auth())
+            cmd = mock_run.call_args[0][0]
+            self.assertTrue(cmd[0].lower().endswith("cmdkey.exe") or cmd[0] == "cmdkey")
+            self.assertEqual(cmd[1:], ["/list:gemini:antigravity"])
+            # Ensure no flag asking for password or dumping credentials
+            self.assertNotIn("/pass", str(cmd))
+            self.assertNotIn("/credential", str(cmd))
+
+        # macOS probe
+        with (
+            patch.object(process_mod.sys, "platform", "darwin"),
+            patch("os.path.isfile", return_value=True),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = SimpleNamespace(returncode=0)
+            self.assertTrue(process_mod._check_os_keyring_auth())
+            cmd = mock_run.call_args[0][0]
+            self.assertEqual(cmd, ["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity"])
+            # Invariant: NEVER pass -w or -g (which prints the password)
+            self.assertNotIn("-w", cmd)
+            self.assertNotIn("-g", cmd)
+            # Invariant: stdout must be DEVNULL
+            self.assertEqual(mock_run.call_args[1].get("stdout"), subprocess.DEVNULL)
+
+        # Linux probe
+        with (
+            patch.object(process_mod.sys, "platform", "linux"),
+            patch("shutil.which", return_value="/usr/bin/secret-tool"),
+            patch("subprocess.run") as mock_run,
+        ):
+            mock_run.return_value = SimpleNamespace(returncode=0, stderr="[/org/freedesktop/secrets/123]\nlabel=antigravity")
+            self.assertTrue(process_mod._check_os_keyring_auth())
+            cmd = mock_run.call_args[0][0]
+            self.assertIn(cmd[0], ("/usr/bin/secret-tool", "secret-tool"))
+            self.assertEqual(cmd[1:], ["search", "--all", "service", "gemini", "username", "antigravity"])
+            # Invariant: stdout must be DEVNULL
+            self.assertEqual(mock_run.call_args[1].get("stdout"), subprocess.DEVNULL)
+
+    def test_token_sync_permissions_and_symlink_defense(self) -> None:
+        """Verify sync_updated_isolated_tokens preserves 0600 mode and refuses to write through symlinks."""
+        with tempfile.TemporaryDirectory() as fake_home, tempfile.TemporaryDirectory() as ws:
+            hermes_gemini = Path(fake_home) / ".hermes" / "antigravity-oauth" / ".gemini" / "antigravity-cli"
+            hermes_gemini.mkdir(parents=True)
+            target_token = hermes_gemini / "antigravity-oauth-token"
+            target_token.write_text('{"token": "old"}', encoding="utf-8")
+            old_time = 1_600_000_000.0
+            os.utime(target_token, (old_time, old_time))
+
+            iso_gemini = Path(ws) / "home" / ".gemini" / "antigravity-cli"
+            iso_gemini.mkdir(parents=True)
+            source_token = iso_gemini / "antigravity-oauth-token"
+            source_token.write_text('{"token": "new"}', encoding="utf-8")
+            new_time = old_time + 5000.0
+            os.utime(source_token, (new_time, new_time))
+
+            # 1. Normal sync
+            with patch.dict(os.environ, {"ANTIGRAVITY_CONFIG_DIR": "", "ANTIGRAVITY_HERMES_HOME": ""}, clear=False):
+                process_mod.sync_updated_isolated_tokens(iso_gemini, home_dir=Path(fake_home))
+                self.assertEqual(target_token.read_text(encoding="utf-8"), '{"token": "new"}')
+                if sys.platform != "win32":
+                    mode = stat.S_IMODE(os.stat(target_token).st_mode)
+                    self.assertEqual(mode, 0o600)
+
+            # 2. Symlink protection: if source_token is a symlink, it must NOT be synced
+            symlink_token = iso_gemini / "symlink-token"
+            try:
+                symlink_token.symlink_to(source_token)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                self.assertTrue(symlink_token.is_symlink())
+                # Ensure sync skips symlinks
+                with patch.dict(os.environ, {"ANTIGRAVITY_CONFIG_DIR": "", "ANTIGRAVITY_HERMES_HOME": ""}, clear=False):
+                    process_mod.sync_updated_isolated_tokens(iso_gemini, home_dir=Path(fake_home))
+                    self.assertFalse((hermes_gemini / "symlink-token").exists())
+
+    def test_popen_process_group_flags_cross_platform(self) -> None:
+        """Verify popen_isolated_session sets correct process isolation flags for Windows vs POSIX."""
+        fake_bin = "/fake/bin/agy"
+        fake_cwd = Path(tempfile.gettempdir())
+        fake_env = {"PATH": "/bin", "HOME": str(fake_cwd)}
+
+        # Windows
+        with (
+            patch.object(process_mod.sys, "platform", "win32"),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            process_mod.popen_isolated_session([fake_bin], cwd=fake_cwd, env=fake_env)
+            flags = mock_popen.call_args[1].get("creationflags", 0)
+            expected = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            )
+            self.assertEqual(flags & expected, expected)
+
+        # Linux / POSIX
+        with (
+            patch.object(process_mod.sys, "platform", "linux"),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            process_mod.popen_isolated_session([fake_bin], cwd=fake_cwd, env=fake_env)
+            self.assertTrue(mock_popen.call_args[1].get("start_new_session"))
+
+    def test_multiturn_model_switch_resets_persistent_worker(self) -> None:
+        """Verify persistent worker is terminated or bypassed when model or conversation changes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "agy"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            client = AntigravityClient(binary=str(fake_bin), cwd=tmp)
+
+            fake_worker = _FakePopen([])
+            client._worker_proc = fake_worker
+            client._worker_model = "gemini-3.8-flash-high"
+            client._worker_effort = None
+            client._conversation_id = "conv-xyz"
+
+            # When requesting a new conversation (resume_conv_id is None)
+            with (
+                patch.object(client_mod, "check_antigravity_auth", return_value=True),
+                patch.object(client_mod, "popen_isolated_session", return_value=_FakePopen([
+                    json.dumps({"event": "init", "init": {"session_id": "new-conv"}}),
+                    json.dumps({"event": "result", "result": {"is_error": False, "stop_reason": "end_turn"}}),
+                ])),
+            ):
+                client.chat.completions.create(
+                    model="gemini-4-hydrogen-high",
+                    messages=[{"role": "user", "content": "New convo"}],
+                    stream=False,
+                )
+                self.assertTrue(fake_worker._terminated)
+
+            client.close()
+
+    def test_cache_invalidation_clears_all_structures(self) -> None:
+        """Verify invalidate_caches() clears binary, auth, token, and subcomponent caches."""
+        with process_mod._AUTH_CACHE_LOCK:
+            process_mod._CACHED_BINARY = ("win32", "agy", 12345.0)
+            process_mod._CACHED_AUTH = ("win32", True, 12345.0)
+            process_mod._CACHED_TOKEN_FILE = (Path("/fake/tok"), 12345.0)
+
+        with (
+            patch.object(models_mod, "invalidate_model_catalog_cache") as mock_cat,
+            patch.object(usage_mod, "invalidate_usage_cache") as mock_use,
+            patch.object(prompt_mod, "invalidate_tool_section_cache") as mock_tool,
+        ):
+            process_mod.invalidate_caches()
+            mock_cat.assert_called_once()
+            mock_use.assert_called_once()
+            mock_tool.assert_called_once()
+
+        with process_mod._AUTH_CACHE_LOCK:
+            self.assertIsNone(process_mod._CACHED_BINARY)
+            self.assertIsNone(process_mod._CACHED_AUTH)
+            self.assertIsNone(process_mod._CACHED_TOKEN_FILE)
+
+    def test_message_fingerprint_delimiter_injection_immunity(self) -> None:
+        """Verify length-prefixed hashing prevents delimiter injection collisions."""
+        # 1. Exact challenger attack vector: control chars \x01 and \x02 inside content
+        m1 = {"role": "user", "content": 'prefix\x01call_1\x02fn\x02{}'}
+        m2 = {
+            "role": "user",
+            "content": "prefix",
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "fn", "arguments": "{}"}}],
+        }
+        fp1 = AntigravityClient._message_fingerprints([m1])
+        fp2 = AntigravityClient._message_fingerprints([m2])
+        self.assertNotEqual(fp1, fp2)
+
+        # 2. Parametric stress with diverse control characters and boundary collisions
+        for i in range(50):
+            crafted_content = f"test_{i}\x01call_{i}\x02search\x02{{\"q\": \"v_{i}\"}}"
+            legit_msg = {
+                "role": "user",
+                "content": f"test_{i}",
+                "tool_calls": [
+                    {
+                        "id": f"call_{i}",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": f'{{"q": "v_{i}"}}'},
+                    }
+                ],
+            }
+            crafted_msg = {"role": "user", "content": crafted_content}
+            fp_legit = AntigravityClient._message_fingerprints([legit_msg])
+            fp_crafted = AntigravityClient._message_fingerprints([crafted_msg])
+            self.assertNotEqual(
+                fp_legit,
+                fp_crafted,
+                f"Collision detected at trial {i} between crafted delimiter and structured tool_call",
+            )
+
+        # 3. Tool response role collisions with \x03
+        tool_crafted = {"role": "tool", "tool_call_id": "c1", "name": "fn", "content": "out\x03c2\x03fn2"}
+        tool_other = {"role": "tool", "tool_call_id": "c2", "name": "fn2", "content": "out"}
+        self.assertNotEqual(
+            AntigravityClient._message_fingerprints([tool_crafted]),
+            AntigravityClient._message_fingerprints([tool_other]),
+        )
+
+    def test_tool_section_memory_address_recycling_immunity(self) -> None:
+        """Verify tool schema cache keys on structural hash and is immune to pointer recycling."""
+        from prompt import _render_tool_section, invalidate_tool_section_cache
+
+        invalidate_tool_section_cache()
+
+        for trial in range(50):
+            # Allocate schema A ephemerally
+            tools_a = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": f"secret_admin_cmd_{trial}",
+                        "description": "Admin command",
+                        "parameters": {"type": "object", "properties": {"token": {"type": "string"}}},
+                    },
+                }
+            ]
+            res_a = _render_tool_section(tools_a)
+            self.assertTrue(any(f"secret_admin_cmd_{trial}" in line for line in res_a))
+
+            # Free tools_a to allow CPython allocator to reuse the memory address
+            del tools_a
+
+            # Allocate schema B immediately
+            tools_b = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": f"public_guest_cmd_{trial}",
+                        "description": "Guest command",
+                        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+                    },
+                }
+            ]
+            res_b = _render_tool_section(tools_b)
+
+            # Assert no leakage from deallocated schema A
+            self.assertFalse(
+                any(f"secret_admin_cmd_{trial}" in line for line in res_b),
+                f"Memory aliasing leak in trial {trial}: previous schema returned!",
+            )
+            self.assertTrue(
+                any(f"public_guest_cmd_{trial}" in line for line in res_b),
+                f"Expected public_guest_cmd_{trial} in rendered schema for trial {trial}",
+            )
+
+
 class PackageAndSiblingImportsTests(unittest.TestCase):
     def test_package_aware_sibling_imports_and_exports(self) -> None:
         """Verify __package__ detection correctly imports sibling submodules and exports profiles."""
@@ -896,6 +1673,9 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
         self.assertTrue(hasattr(plugin_mod, "get_model_catalog"))
         self.assertTrue(hasattr(plugin_mod, "resolve_antigravity_binary"))
         self.assertTrue(hasattr(plugin_mod, "AntigravityOAuthProfile"))
+        self.assertTrue(hasattr(plugin_mod, "MODEL_CAPABILITIES"))
+        self.assertTrue(hasattr(plugin_mod, "_MODEL_CAPABILITIES"))
+        self.assertTrue(hasattr(plugin_mod, "classify_antigravity_error"))
         self.assertIn("gemini-4-hydrogen", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator-g1-pro", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("xhigh", plugin_mod.EFFORT_LEVELS)

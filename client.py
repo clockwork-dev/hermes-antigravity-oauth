@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import logging
 import os
@@ -34,13 +35,18 @@ if __package__:
         StderrDrainer,
         build_clean_child_env,
         check_antigravity_auth,
+        invalidate_caches,
         popen_isolated_session,
         resolve_antigravity_binary,
         setup_isolated_home,
         sync_updated_isolated_tokens,
         terminate_process_group,
     )
-    from .prompt import build_prompt_from_messages, format_delta_messages
+    from .prompt import (
+        _render_message_content,
+        build_prompt_from_messages,
+        format_delta_messages,
+    )
     from .stream import AntigravityStream, _AwaitableCompletion, collect_stream_completion
 else:
     import os
@@ -64,13 +70,18 @@ else:
         StderrDrainer,
         build_clean_child_env,
         check_antigravity_auth,
+        invalidate_caches,
         popen_isolated_session,
         resolve_antigravity_binary,
         setup_isolated_home,
         sync_updated_isolated_tokens,
         terminate_process_group,
     )
-    from prompt import build_prompt_from_messages, format_delta_messages  # type: ignore[no-redef]
+    from prompt import (  # type: ignore[no-redef]
+        _render_message_content,
+        build_prompt_from_messages,
+        format_delta_messages,
+    )
     from stream import AntigravityStream, _AwaitableCompletion, collect_stream_completion  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
@@ -314,14 +325,50 @@ class AntigravityClient:
 
     @staticmethod
     def _message_fingerprints(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
-        """Create compact `(role, content_hash_or_text)` fingerprints to detect history rewrites."""
+        """Create deterministic (role, sha256_hex) fingerprints over content and tool_calls."""
+        def _hash_field(hasher: Any, tag: bytes, value: str) -> None:
+            encoded = value.encode("utf-8")
+            hasher.update(tag)
+            hasher.update(len(encoded).to_bytes(4, "big"))
+            hasher.update(encoded)
+
         out: list[tuple[str, str]] = []
         for msg in messages:
             if not isinstance(msg, dict):
                 continue
             role = str(msg.get("role") or "").strip().lower()
-            content = str(msg.get("content") or "")
-            out.append((role, content[:512]))
+            content = _render_message_content(msg.get("content"))
+
+            hasher = hashlib.sha256()
+            _hash_field(hasher, b"R", role)
+            _hash_field(hasher, b"C", content)
+
+            tool_calls = msg.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                hasher.update(b"T")
+                hasher.update(len(tool_calls).to_bytes(4, "big"))
+                for tc in tool_calls:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                        tc_id = str(tc.get("id") or "")
+                        fn_name = str(fn.get("name") or "")
+                        fn_args = str(fn.get("arguments") or "")
+                    else:
+                        fn = getattr(tc, "function", None)
+                        tc_id = str(getattr(tc, "id", "") or "")
+                        fn_name = str(getattr(fn, "name", "") if fn else "")
+                        fn_args = str(getattr(fn, "arguments", "") if fn else "")
+                    _hash_field(hasher, b"I", tc_id)
+                    _hash_field(hasher, b"N", fn_name)
+                    _hash_field(hasher, b"A", fn_args)
+
+            if role == "tool":
+                tc_id = str(msg.get("tool_call_id") or "")
+                name = str(msg.get("name") or "")
+                _hash_field(hasher, b"t", tc_id)
+                _hash_field(hasher, b"n", name)
+
+            out.append((role, hasher.hexdigest()))
         return out
 
     def _compute_turn_prompt(
@@ -528,10 +575,28 @@ class AntigravityClient:
         effective_model, effective_effort = self._resolve_model_and_effort(raw_model, raw_effort)
         prompt, resume_conv_id, msg_count, msg_fingerprints = self._compute_turn_prompt(messages, tools)
 
-        # Acquire persistent worker lock if free and not resuming via `--conversation` CLI flag
-        acquired_worker_lock = False
-        if resume_conv_id is None:
-            acquired_worker_lock = self._worker_lock.acquire(blocking=False)
+        # Acquire persistent worker lock if free
+        acquired_worker_lock = self._worker_lock.acquire(blocking=False)
+        if acquired_worker_lock:
+            if resume_conv_id is not None:
+                is_compatible = False
+                with self._state_lock:
+                    if (
+                        self._worker_proc is not None
+                        and self._worker_proc.poll() is None
+                        and self._conversation_id == resume_conv_id
+                        and self._worker_model == effective_model
+                        and self._worker_effort == effective_effort
+                    ):
+                        is_compatible = True
+                if not is_compatible:
+                    self._worker_lock.release()
+                    acquired_worker_lock = False
+            else:
+                with self._state_lock:
+                    has_old_session = (self._conversation_id is not None)
+                if has_old_session:
+                    self._kill_worker()
 
         lock_transferred_to_stream = False
         try:
@@ -540,8 +605,8 @@ class AntigravityClient:
                 dump_prompt_if_enabled(
                     prompt=prompt,
                     model=effective_model,
-                    mode="worker",
-                    conversation_id=None,
+                    mode="worker" if resume_conv_id is None else "worker_resume",
+                    conversation_id=resume_conv_id,
                     tools=tools,
                 )
                 payload_line = json.dumps(
@@ -654,3 +719,68 @@ class AntigravityClient:
 
         if self._owns_temp_cwd:
             _force_rmtree(self._cwd)
+
+    def classify_api_error(
+        self,
+        error: Exception,
+        *,
+        status_code: int | None = None,
+        error_code: str = "",
+        message: str = "",
+        body: Any = None,
+        model: str = "",
+        **kwargs: Any,
+    ) -> dict[str, Any] | None:
+        return classify_antigravity_error(
+            error,
+            status_code=status_code,
+            error_code=error_code,
+            message=message,
+            body=body,
+            model=model,
+            **kwargs,
+        )
+
+
+def classify_antigravity_error(
+    error: Exception | str,
+    *,
+    status_code: int | None = None,
+    error_code: str = "",
+    message: str = "",
+    body: Any = None,
+    model: str = "",
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """Classify Antigravity-specific errors for Hermes failover and recovery."""
+    msg = f"{error} {message}".lower()
+
+    # 1. Output cutoff -> server_error (retryable, no compress)
+    if any(p in msg for p in ("exceeded the output token limit", "previous response was cut off", "output token limit")):
+        return {"reason": "server_error", "retryable": True, "should_compress": False, "should_fallback": False}
+
+    # 2. Context overflow -> context_overflow (retryable, compress)
+    if any(p in msg for p in ("max_trajectory_tokens", "trajectory token", "subscriber fell behind", "prompt is too long", "context length exceeded", "input exceeds the maximum", "request payload exceeds the limit")):
+        return {"reason": "context_overflow", "retryable": True, "should_compress": True, "should_fallback": False}
+
+    # 3. Billing / quota exhaustion -> billing (non-retryable, fallback)
+    if any(p in msg for p in ("ai credits balance is too low", "credits balance", "insufficient credits", "quota has been exhausted", "upgrade your plan", "monthly quota exhausted", "weekly quota exhausted")):
+        return {"reason": "billing", "retryable": False, "should_compress": False, "should_fallback": True}
+
+    # 4. Auth / Account terms -> auth_permanent (non-retryable, fallback)
+    if any(p in msg for p in ("verify your account", "appeal a terms of service", "terms of service block", "terms of service violation", "oauth token expired", "not authenticated", "unauthenticated", "invalid_grant", "no google antigravity oauth credentials")):
+        try:
+            invalidate_caches()
+        except Exception:
+            pass
+        return {"reason": "auth_permanent", "retryable": False, "should_compress": False, "should_fallback": True}
+
+    # 5. Model not found -> model_not_found (non-retryable, fallback)
+    if any(p in msg for p in ("model not found", "unknown model", "unsupported model", "model_not_found")):
+        return {"reason": "model_not_found", "retryable": False, "should_compress": False, "should_fallback": True}
+
+    # 6. Rate limit / resource exhaustion -> rate_limit (retryable, fallback)
+    if any(p in msg for p in ("resource_exhausted", "exhausted your capacity", "429 too many requests", "ratelimitexceeded", "rate limit", "temporary quota exceeded")):
+        return {"reason": "rate_limit", "retryable": True, "should_compress": False, "should_fallback": True}
+
+    return None

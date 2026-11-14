@@ -16,3 +16,4 @@ Thumbs.db
 *.key
 *.pem
 *.secret
+uv.lock
