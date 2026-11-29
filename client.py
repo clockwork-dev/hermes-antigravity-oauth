@@ -539,7 +539,7 @@ class AntigravityClient:
     def _unregister_stream(self, stream: AntigravityStream) -> None:
         with self._streams_lock:
             self._active_streams.discard(stream)
-        g_dir = getattr(stream, "_gemini_dir", None)
+        g_dir = getattr(stream, "gemini_dir", None) or getattr(stream, "_gemini_dir", None)
         if g_dir is not None:
             sync_updated_isolated_tokens(g_dir)
 
@@ -755,8 +755,22 @@ def classify_antigravity_error(
     """Classify Antigravity-specific errors for Hermes failover and recovery."""
     msg = f"{error} {message}".lower()
 
-    # 1. Output cutoff -> server_error (retryable, no compress)
-    if any(p in msg for p in ("exceeded the output token limit", "previous response was cut off", "output token limit")):
+    # 1. Output cutoff or stale conversation resume -> server_error (retryable, no compress)
+    if any(
+        p in msg
+        for p in (
+            "exceeded the output token limit",
+            "previous response was cut off",
+            "output token limit",
+            "trajectory not found",
+            "not found",
+        )
+    ) and (
+        "output token limit" in msg
+        or "cut off" in msg
+        or "trajectory not found" in msg
+        or ("conversation " in msg and " not found" in msg)
+    ):
         return {"reason": "server_error", "retryable": True, "should_compress": False, "should_fallback": False}
 
     # 2. Context overflow -> context_overflow (retryable, compress)

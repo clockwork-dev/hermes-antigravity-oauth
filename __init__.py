@@ -427,7 +427,7 @@ class AntigravityOAuthProfile(ProviderProfile):
         elif raw == "medium":
             norm = "medium"
         elif raw in ("high", "xhigh", "max"):
-            norm = "high"
+            norm = raw
         else:
             return {}, {}
 

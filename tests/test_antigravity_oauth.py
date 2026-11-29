@@ -407,7 +407,31 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-orchestrator", "high"),
-                    ("gemini-pro-orchestrator-g1-pro", None),
+                    ("gemini-pro-orchestrator", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-4-neon", "xhigh"),
+                    ("gemini-4-neon-xhigh", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-neon", "high"),
+                    ("gemini-4-neon-high", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-4-carbon", "medium"),
+                    ("gemini-4-carbon-medium", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-carbon", "low"),
+                    ("gemini-4-carbon-low", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-pro-orchestrator-neon", "high"),
+                    ("gemini-pro-orchestrator-neon", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-pro-orchestrator-argon", "high"),
+                    ("gemini-pro-orchestrator-argon", None),
                 )
                 client.close()
 
@@ -1006,8 +1030,12 @@ class NativeHermesIntegrationTests(unittest.TestCase):
         norm = antigravity_oauth_profile.normalize_model_id
         self.assertEqual(norm(""), DEFAULT_MODEL)
         self.assertEqual(norm("antigravity-oauth/gemini-argon"), "gemini-4-argon")
+        self.assertEqual(norm("antigravity-oauth/gemini-neon-xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(norm("antigravity-oauth/gemini-carbon-medium"), "gemini-4-carbon-medium")
         self.assertEqual(norm("antigravity/gemini-hydrogen-xhigh"), "gemini-4-hydrogen-xhigh")
-        self.assertEqual(norm("agy/orchestrator"), "gemini-pro-orchestrator-g1-pro")
+        self.assertEqual(norm("agy/orchestrator"), "gemini-pro-orchestrator")
+        self.assertEqual(norm("agy/orchestrator-neon"), "gemini-pro-orchestrator-neon")
+        self.assertEqual(norm("agy/orchestrator-argon"), "gemini-pro-orchestrator-argon")
         self.assertEqual(norm("gemini-flash-low"), "gemini-3.8-flash-low")
         self.assertEqual(norm("claude-sonnet"), "claude-sonnet-5-5")
 
@@ -1028,6 +1056,16 @@ class NativeHermesIntegrationTests(unittest.TestCase):
         self.assertEqual(res["reason"], "server_error")
         self.assertTrue(res["retryable"])
         self.assertFalse(res["should_compress"])
+
+        res_conv = classify(RuntimeError('conversation "conv-123" not found'))
+        self.assertEqual(res_conv["reason"], "server_error")
+        self.assertTrue(res_conv["retryable"])
+        self.assertFalse(res_conv["should_compress"])
+
+        res_traj = classify(RuntimeError("trajectory not found"))
+        self.assertEqual(res_traj["reason"], "server_error")
+        self.assertTrue(res_traj["retryable"])
+        self.assertFalse(res_traj["should_compress"])
 
         # 2. context_overflow
         res = classify(RuntimeError("prompt is too long for trajectory"))
@@ -1676,10 +1714,40 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
         self.assertTrue(hasattr(plugin_mod, "MODEL_CAPABILITIES"))
         self.assertTrue(hasattr(plugin_mod, "_MODEL_CAPABILITIES"))
         self.assertTrue(hasattr(plugin_mod, "classify_antigravity_error"))
+        self.assertIn("gemini-4-neon", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-4-carbon", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-4-hydrogen", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-pro-orchestrator", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-pro-orchestrator-neon", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-pro-orchestrator-argon", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator-g1-pro", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("xhigh", plugin_mod.EFFORT_LEVELS)
         self.assertIn("max", plugin_mod.EFFORT_LEVELS)
+
+    def test_xhigh_and_max_build_api_kwargs_extras_and_command_mcp_interception(self) -> None:
+        """Verify build_api_kwargs_extras preserves xhigh/max and stream intercepts command/mcp native steps."""
+        extra_xhigh, top_xhigh = antigravity_oauth_profile.build_api_kwargs_extras(reasoning_effort="xhigh")
+        self.assertEqual(extra_xhigh["reasoning_effort"], "xhigh")
+        self.assertEqual(top_xhigh["reasoning_effort"], "xhigh")
+
+        extra_max, top_max = antigravity_oauth_profile.build_api_kwargs_extras(reasoning_effort="max")
+        self.assertEqual(extra_max["reasoning_effort"], "max")
+        self.assertEqual(top_max["reasoning_effort"], "max")
+
+        for native_step in ("command", "mcp"):
+            proc = _FakePopen([
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": native_step,
+                        "text_delta": "Attempting native execution...",
+                    },
+                }),
+            ])
+            stream = stream_mod.AntigravityStream(proc, "gemini-4-neon-xhigh")
+            chunks = list(stream)
+            self.assertTrue(proc._terminated)
+            self.assertTrue(any(getattr(c.choices[0], "finish_reason", None) == "stop" for c in chunks if c.choices))
 
 
 if __name__ == "__main__":

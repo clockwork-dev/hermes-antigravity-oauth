@@ -544,8 +544,8 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                                     self._on_conversation_id(step_conv.strip())
                                 except Exception:
                                     pass
-                            step_type = str(step_obj.get("step_type") or "").strip().lower()
-                            if step_type == "tool":
+                            step_type = str(step_obj.get("step_type") or step_obj.get("type") or "").strip().lower()
+                            if step_type in ("tool", "command", "mcp"):
                                 native_tool_intercepted = True
                                 self._kill_proc()
                                 break
@@ -588,8 +588,8 @@ class AntigravityStream(Iterator[SimpleNamespace]):
                     if ev_type == "assistant":
                         msg_obj = event.get("message")
                         if isinstance(msg_obj, dict):
-                            step_type = str(msg_obj.get("step_type") or "").strip().lower()
-                            if step_type == "tool":
+                            step_type = str(msg_obj.get("step_type") or msg_obj.get("type") or "").strip().lower()
+                            if step_type in ("tool", "command", "mcp"):
                                 # Security boundary: immediately kill `agy` if it attempts native tool execution
                                 native_tool_intercepted = True
                                 self._kill_proc()

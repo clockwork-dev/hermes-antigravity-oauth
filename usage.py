@@ -132,11 +132,20 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
     if isinstance(raw_tier, str) and raw_tier.strip():
         tier = raw_tier.strip()
     else:
-        # Dynamic plan inference from groups, buckets, and descriptions in agy 1.5.9
+        # Dynamic plan inference from groups, buckets, and descriptions in agy 1.5+
         full_text = json.dumps(payload).lower()
         if "ultra" in full_text:
             tier = "Ultra"
-        elif "gemini 4 argon" in full_text or "gemini-argon" in full_text or " pro " in full_text or "pro plans" in full_text:
+        elif (
+            "gemini 4 neon" in full_text
+            or "gemini-neon" in full_text
+            or "gemini 4 carbon" in full_text
+            or "gemini-carbon" in full_text
+            or "gemini 4 argon" in full_text
+            or "gemini-argon" in full_text
+            or " pro " in full_text
+            or "pro plans" in full_text
+        ):
             tier = "Pro"
         else:
             tier = "Subscription"

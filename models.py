@@ -38,8 +38,13 @@ EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 # Static fallback families used when `agy models` cannot be queried offline.
 _FALLBACK_FAMILIES: dict[str, tuple[str, ...]] = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-4-argon": ("low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-pro-orchestrator-neon": (),
+    "gemini-pro-orchestrator": (),
+    "gemini-pro-orchestrator-argon": (),
     "gemini-pro-orchestrator-g1-pro": (),
     "gemini-3.8-flash": ("low", "medium", "high"),
     "claude-opus-5-5": ("low", "medium", "high"),
@@ -51,12 +56,20 @@ DEFAULT_MODEL = "gemini-3.8-flash"
 
 MODEL_ALIASES: dict[str, str] = {
     # Convenience short names
+    "gemini-neon": "gemini-4-neon",
+    "gemini-carbon": "gemini-4-carbon",
     "gemini-argon": "gemini-4-argon",
     "gemini-hydrogen": "gemini-4-hydrogen",
     "gemini-flash": "gemini-3.8-flash",
     "gemini-pro": "gemini-4-argon",
-    "gemini-orchestrator": "gemini-pro-orchestrator-g1-pro",
-    "orchestrator": "gemini-pro-orchestrator-g1-pro",
+    "gemini-orchestrator": "gemini-pro-orchestrator",
+    "gemini-orchestrator-neon": "gemini-pro-orchestrator-neon",
+    "gemini-orchestrator-carbon": "gemini-pro-orchestrator",
+    "gemini-orchestrator-argon": "gemini-pro-orchestrator-argon",
+    "orchestrator": "gemini-pro-orchestrator",
+    "orchestrator-neon": "gemini-pro-orchestrator-neon",
+    "orchestrator-carbon": "gemini-pro-orchestrator",
+    "orchestrator-argon": "gemini-pro-orchestrator-argon",
     "claude-sonnet": "claude-sonnet-5-5",
     "claude-opus": "claude-opus-5-5",
     "gpt-oss": "gpt-oss-120b",
@@ -76,6 +89,8 @@ MODEL_ALIASES: dict[str, str] = {
 # Bidirectional cross-version fallback when legacy model names are requested.
 _CROSS_VERSION_FALLBACKS: dict[str, str] = {
     "gemini-3.1-pro": "gemini-4-argon",
+    "gemini-pro-orchestrator-g1-pro": "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator": "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
     "claude-opus-4-6-thinking": "claude-opus-5-5",
     "claude-opus-4-6": "claude-opus-5-5",
@@ -83,6 +98,20 @@ _CROSS_VERSION_FALLBACKS: dict[str, str] = {
 
 # Per-model capabilities map for Hermes Core model catalog and badges
 MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "gemini-4-neon": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-4-carbon": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
     "gemini-4-argon": {
         "supports_reasoning": True,
         "supports_vision": True,
@@ -91,6 +120,27 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         "model_family": "gemini",
     },
     "gemini-4-hydrogen": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-pro-orchestrator-neon": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-pro-orchestrator": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-pro-orchestrator-argon": {
         "supports_reasoning": True,
         "supports_vision": True,
         "supports_tools": True,
@@ -136,7 +186,7 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
 
 # Automatically register variants with effort suffixes
 for base_id, meta in list(MODEL_CAPABILITIES.items()):
-    for eff in ("low", "medium", "high", "xhigh"):
+    for eff in EFFORT_LEVELS:
         variant_id = f"{base_id}-{eff}"
         if variant_id not in MODEL_CAPABILITIES:
             MODEL_CAPABILITIES[variant_id] = dict(meta)
