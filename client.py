@@ -778,11 +778,41 @@ def classify_antigravity_error(
         return {"reason": "context_overflow", "retryable": True, "should_compress": True, "should_fallback": False}
 
     # 3. Billing / quota exhaustion -> billing (non-retryable, fallback)
-    if any(p in msg for p in ("ai credits balance is too low", "credits balance", "insufficient credits", "quota has been exhausted", "upgrade your plan", "monthly quota exhausted", "weekly quota exhausted")):
+    if any(
+        p in msg
+        for p in (
+            "ai credits balance is too low",
+            "prepaid ai credits are empty",
+            "prepaid balance is insufficient",
+            "credits balance",
+            "insufficient credits",
+            "spend cap",
+            "quota has been exhausted",
+            "upgrade your plan",
+            "monthly quota exhausted",
+            "weekly quota exhausted",
+        )
+    ):
         return {"reason": "billing", "retryable": False, "should_compress": False, "should_fallback": True}
 
     # 4. Auth / Account terms -> auth_permanent (non-retryable, fallback)
-    if any(p in msg for p in ("verify your account", "appeal a terms of service", "terms of service block", "terms of service violation", "oauth token expired", "not authenticated", "unauthenticated", "invalid_grant", "no google antigravity oauth credentials")):
+    if any(
+        p in msg
+        for p in (
+            "verify your account",
+            "appeal a terms of service",
+            "terms of service block",
+            "terms of service violation",
+            "oauth token expired",
+            "authentication required",
+            "authentication failed",
+            "please sign in",
+            "not authenticated",
+            "unauthenticated",
+            "invalid_grant",
+            "no google antigravity oauth credentials",
+        )
+    ):
         try:
             invalidate_caches()
         except Exception:
@@ -793,8 +823,20 @@ def classify_antigravity_error(
     if any(p in msg for p in ("model not found", "unknown model", "unsupported model", "model_not_found")):
         return {"reason": "model_not_found", "retryable": False, "should_compress": False, "should_fallback": True}
 
-    # 6. Rate limit / resource exhaustion -> rate_limit (retryable, fallback)
-    if any(p in msg for p in ("resource_exhausted", "exhausted your capacity", "429 too many requests", "ratelimitexceeded", "rate limit", "temporary quota exceeded")):
+    # 6. Rate limit / resource exhaustion / rolling 5h window -> rate_limit (retryable, fallback)
+    if any(
+        p in msg
+        for p in (
+            "resource_exhausted",
+            "exhausted your capacity",
+            "5-hour usage limit reached",
+            "five hour limit",
+            "429 too many requests",
+            "ratelimitexceeded",
+            "rate limit",
+            "temporary quota exceeded",
+        )
+    ):
         return {"reason": "rate_limit", "retryable": True, "should_compress": False, "should_fallback": True}
 
     return None

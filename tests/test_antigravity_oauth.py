@@ -334,18 +334,23 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
         invalidate_model_catalog_cache()
 
     def test_dynamic_catalog_and_cross_version_alias_resolution(self) -> None:
-        # Case A: fallback catalog with modern families (gemini-4-argon, gemini-3.8-flash, claude-sonnet-5-5, ...)
+        # Case A: live fallback catalog (2026-12-06 agy 1.5.25+: neon, carbon, hydrogen, orchestrators, claude 5.5)
+        # Retired IDs (gemini-4-argon, gemini-3.8-flash, gpt-oss-120b, gemini-pro-orchestrator-g1-pro) redirect cleanly.
         fallback_fams = dict(models_mod._FALLBACK_FAMILIES)
         with patch.object(models_mod, "get_model_catalog", return_value=(models_mod._FALLBACK_MODELS, fallback_fams)):
             with tempfile.TemporaryDirectory() as tmp:
                 client = AntigravityClient(binary="agy", cwd=tmp)
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-3.8-flash", "low"),
-                    ("gemini-3.8-flash-low", None),
+                    ("gemini-4-hydrogen-low", None),
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-4-argon", "medium"),
-                    ("gemini-4-argon-medium", None),
+                    ("gemini-4-carbon-medium", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gpt-oss-120b", "medium"),
+                    ("gemini-4-hydrogen-medium", None),
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("claude-sonnet-5-5", "low"),
@@ -357,11 +362,11 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-3.1-pro", "medium"),
-                    ("gemini-4-argon-medium", None),
+                    ("gemini-4-carbon-medium", None),
                 )
                 client.close()
 
-        # Case B: agy 1.2+ live catalog where claude-sonnet-5-5 has (low, medium, high) and 4-6 is absent
+        # Case B: older agy 1.2 catalog where gemini-4-argon and gemini-3.8-flash still exist natively
         live_1_2_fams = {
             "gemini-4-argon": ("low", "medium", "high"),
             "gemini-3.8-flash": ("low", "medium", "high"),
@@ -381,9 +386,14 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
                     client._resolve_model_and_effort("claude-sonnet-4-6", "medium"),
                     ("claude-sonnet-5-5-medium", None),
                 )
+                # Native models still served by an older agy binary are preserved directly
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-4-argon", "high"),
                     ("gemini-4-argon-high", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-3.8-flash", "low"),
+                    ("gemini-3.8-flash-low", None),
                 )
                 client.close()
 
@@ -403,7 +413,7 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-pro-orchestrator-g1-pro", "medium"),
-                    ("gemini-pro-orchestrator-g1-pro", None),
+                    ("gemini-pro-orchestrator", None),
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-orchestrator", "high"),
@@ -962,9 +972,11 @@ class NativeHermesIntegrationTests(unittest.TestCase):
         self.assertFalse(caps["gpt-oss-120b"]["supports_vision"])
 
     def test_auxiliary_and_vision_hooks(self) -> None:
-        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(), "gemini-3.8-flash")
-        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(vision=True), "gemini-3.8-flash")
-        self.assertEqual(antigravity_oauth_profile.default_vision_model(), "gemini-3.8-flash")
+        self.assertEqual(DEFAULT_MODEL, "gemini-4-hydrogen")
+        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(), "gemini-4-hydrogen")
+        self.assertEqual(antigravity_oauth_profile.resolve_aux_model(vision=True), "gemini-4-hydrogen")
+        self.assertEqual(antigravity_oauth_profile.default_vision_model(), "gemini-4-hydrogen")
+        self.assertEqual(getattr(antigravity_oauth_profile, "login_args", None), ("acp", "--login"))
         self.assertEqual(antigravity_oauth_profile.get_max_tokens("gemini-4-hydrogen"), 65536)
         self.assertEqual(antigravity_oauth_profile.get_max_tokens("claude-sonnet-5-5"), 8192)
         self.assertEqual(antigravity_oauth_profile.get_max_tokens("gpt-oss-120b"), 4096)
@@ -1029,14 +1041,17 @@ class NativeHermesIntegrationTests(unittest.TestCase):
     def test_normalize_model_id_hook(self) -> None:
         norm = antigravity_oauth_profile.normalize_model_id
         self.assertEqual(norm(""), DEFAULT_MODEL)
-        self.assertEqual(norm("antigravity-oauth/gemini-argon"), "gemini-4-argon")
+        self.assertEqual(norm("antigravity-oauth/gemini-argon"), "gemini-4-carbon")
+        self.assertEqual(norm("antigravity-oauth/gemini-4-argon-high"), "gemini-4-carbon-high")
+        self.assertEqual(norm("antigravity-oauth/gemini-3.8-flash-low"), "gemini-4-hydrogen-low")
+        self.assertEqual(norm("antigravity-oauth/gpt-oss-120b-medium"), "gemini-4-hydrogen-medium")
         self.assertEqual(norm("antigravity-oauth/gemini-neon-xhigh"), "gemini-4-neon-xhigh")
         self.assertEqual(norm("antigravity-oauth/gemini-carbon-medium"), "gemini-4-carbon-medium")
         self.assertEqual(norm("antigravity/gemini-hydrogen-xhigh"), "gemini-4-hydrogen-xhigh")
         self.assertEqual(norm("agy/orchestrator"), "gemini-pro-orchestrator")
         self.assertEqual(norm("agy/orchestrator-neon"), "gemini-pro-orchestrator-neon")
         self.assertEqual(norm("agy/orchestrator-argon"), "gemini-pro-orchestrator-argon")
-        self.assertEqual(norm("gemini-flash-low"), "gemini-3.8-flash-low")
+        self.assertEqual(norm("gemini-flash-low"), "gemini-4-hydrogen-low")
         self.assertEqual(norm("claude-sonnet"), "claude-sonnet-5-5")
 
     def test_invalidate_catalog_cache_hook(self) -> None:
@@ -1293,7 +1308,7 @@ class Stage4PerformanceOptimizationTests(unittest.TestCase):
                 patch.object(client_mod, "popen_isolated_session", return_value=turn1_proc),
             ):
                 resp1 = client.chat.completions.create(
-                    model="gemini-3.8-flash-high",
+                    model="gemini-4-hydrogen-high",
                     messages=[{"role": "user", "content": "Hi"}],
                     stream=False,
                 )
@@ -1312,7 +1327,7 @@ class Stage4PerformanceOptimizationTests(unittest.TestCase):
             # Set the persistent worker mock as active and compatible
             client._worker_proc = turn2_proc
             client._worker_stderr = SimpleNamespace(get_output=lambda: "")
-            client._worker_model = "gemini-3.8-flash-high"
+            client._worker_model = "gemini-4-hydrogen-high"
             client._worker_effort = None
             client._worker_gemini_dir = Path(tmp)
 
@@ -1325,7 +1340,7 @@ class Stage4PerformanceOptimizationTests(unittest.TestCase):
 
             with patch.object(client_mod, "check_antigravity_auth", return_value=True):
                 resp2 = client.chat.completions.create(
-                    model="gemini-3.8-flash-high",
+                    model="gemini-4-hydrogen-high",
                     messages=[
                         {"role": "user", "content": "Hi"},
                         {"role": "assistant", "content": "Hello! How can I help?"},
@@ -1435,14 +1450,16 @@ class Stage5HardeningAndInvariantTests(unittest.TestCase):
         self.assertEqual(caps[orch]["context_window"], 1_000_000)
         self.assertEqual(caps[orch]["model_family"], "gemini")
 
-        # Fallback families and effort levels
+        # Fallback families and effort levels (retired families excluded from live fallback list)
         self.assertIn("gemini-4-hydrogen", models_mod._FALLBACK_FAMILIES)
         self.assertEqual(
             models_mod._FALLBACK_FAMILIES["gemini-4-hydrogen"],
             ("low", "medium", "high", "xhigh"),
         )
-        self.assertIn("gemini-pro-orchestrator-g1-pro", models_mod._FALLBACK_FAMILIES)
-        self.assertEqual(models_mod._FALLBACK_FAMILIES["gemini-pro-orchestrator-g1-pro"], ())
+        self.assertIn("gemini-pro-orchestrator", models_mod._FALLBACK_FAMILIES)
+        self.assertEqual(models_mod._FALLBACK_FAMILIES["gemini-pro-orchestrator"], ())
+        for retired in ("gemini-4-argon", "gemini-3.8-flash", "gpt-oss-120b", "gemini-pro-orchestrator-g1-pro"):
+            self.assertNotIn(retired, models_mod._FALLBACK_FAMILIES)
         for eff in ("low", "medium", "high", "xhigh", "max"):
             self.assertIn(eff, models_mod.EFFORT_LEVELS)
 
@@ -1720,9 +1737,111 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
         self.assertIn("gemini-pro-orchestrator", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator-neon", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator-argon", plugin_mod._FALLBACK_FAMILIES)
-        self.assertIn("gemini-pro-orchestrator-g1-pro", plugin_mod._FALLBACK_FAMILIES)
+        self.assertNotIn("gemini-pro-orchestrator-g1-pro", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("xhigh", plugin_mod.EFFORT_LEVELS)
         self.assertIn("max", plugin_mod.EFFORT_LEVELS)
+
+    def test_agy_1_5_25_auth_billing_usage_and_token_mtime_sync(self) -> None:
+        """Verify agy 1.5.25 auth/billing/5h error copy, zero-epoch /usage reset, and mtime token selection."""
+        classify = antigravity_oauth_profile.classify_api_error
+
+        for auth_msg in (
+            "Error: authentication required. Run 'agy' to log in, then retry.",
+            "error: authentication failed or timed out",
+            "Please sign in to view available models",
+        ):
+            verdict = classify(RuntimeError(auth_msg))
+            self.assertIsNotNone(verdict)
+            self.assertEqual(verdict["reason"], "auth_permanent")
+            self.assertFalse(verdict["retryable"])
+            self.assertTrue(verdict["should_fallback"])
+            self.assertTrue(antigravity_oauth_profile.is_stale_credential_error(message=auth_msg))
+
+        for bill_msg in (
+            "Organization prepaid AI credits are empty",
+            "prepaid balance is insufficient",
+        ):
+            verdict = classify(RuntimeError(bill_msg))
+            self.assertIsNotNone(verdict)
+            self.assertEqual(verdict["reason"], "billing")
+            self.assertFalse(verdict["retryable"])
+            self.assertTrue(verdict["should_fallback"])
+
+        rl_verdict = classify(RuntimeError("5-hour usage limit reached"))
+        self.assertIsNotNone(rl_verdict)
+        self.assertEqual(rl_verdict["reason"], "rate_limit")
+        self.assertTrue(rl_verdict["retryable"])
+        self.assertTrue(rl_verdict["should_fallback"])
+
+        # Zero-epoch reset_time ("1970-01-01T00:00:00Z") in agy 1.5.25 /usage returns reset_at=None,
+        # and older agy < 1.5.22 falls back from `agy usage --json` to `agy -p /usage --output-format json`.
+        invalidate_usage_cache()
+        usage_v1525 = json.dumps({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Claude and GPT models",
+                            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                            "buckets": [
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+        })
+        fallback_calls = [
+            SimpleNamespace(returncode=1, stdout="", stderr="unknown subcommand: usage"),
+            SimpleNamespace(returncode=0, stdout=usage_v1525, stderr=""),
+        ]
+        with (
+            patch.object(usage_mod, "resolve_antigravity_binary", return_value="/usr/local/bin/agy"),
+            patch("subprocess.run", side_effect=fallback_calls) as mock_run,
+        ):
+            snap = fetch_antigravity_usage()
+            self.assertIsNotNone(snap)
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_run.call_args_list[0][0][0], ["/usr/local/bin/agy", "usage", "--json"])
+            self.assertEqual(
+                mock_run.call_args_list[1][0][0],
+                ["/usr/local/bin/agy", "-p", "/usage", "--output-format", "json"],
+            )
+            self.assertIsNone(snap.windows[0].reset_at)
+            self.assertEqual(snap.windows[0].used_percent, 0.0)
+
+        # Token mtime selection & sibling slot synchronization
+        with tempfile.TemporaryDirectory() as fake_home, tempfile.TemporaryDirectory() as ws:
+            hermes_gemini = Path(fake_home) / ".hermes" / "antigravity-oauth" / ".gemini" / "antigravity-cli"
+            hermes_gemini.mkdir(parents=True)
+            older_jetski = hermes_gemini / "jetski-standalone-oauth-token"
+            newer_agy = hermes_gemini / "antigravity-oauth-token"
+            older_jetski.write_text('{"token":"stale_nov29"}', encoding="utf-8")
+            newer_agy.write_text('{"token":"fresh_dec06"}', encoding="utf-8")
+            os.utime(older_jetski, (1_700_000_000.0, 1_700_000_000.0))
+            os.utime(newer_agy, (1_700_086_400.0, 1_700_086_400.0))
+
+            with patch.dict(os.environ, {"ANTIGRAVITY_CONFIG_DIR": "", "ANTIGRAVITY_HERMES_HOME": ""}, clear=False):
+                chosen = process_mod._find_existing_oauth_token(home_dir=Path(fake_home))
+                self.assertEqual(chosen, newer_agy)
+
+                iso_gemini = Path(ws) / "home" / ".gemini" / "antigravity-cli"
+                iso_gemini.mkdir(parents=True)
+                refreshed = iso_gemini / "jetski-standalone-oauth-token"
+                refreshed.write_text('{"token":"rotated_dec07"}', encoding="utf-8")
+                os.utime(refreshed, (1_700_172_800.0, 1_700_172_800.0))
+
+                process_mod.sync_updated_isolated_tokens(iso_gemini, home_dir=Path(fake_home))
+                self.assertEqual(newer_agy.read_text(encoding="utf-8"), '{"token":"rotated_dec07"}')
+                self.assertEqual(older_jetski.read_text(encoding="utf-8"), '{"token":"rotated_dec07"}')
 
     def test_xhigh_and_max_build_api_kwargs_extras_and_command_mcp_interception(self) -> None:
         """Verify build_api_kwargs_extras preserves xhigh/max and stream intercepts command/mcp native steps."""

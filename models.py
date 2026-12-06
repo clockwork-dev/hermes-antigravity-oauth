@@ -37,31 +37,28 @@ logger = logging.getLogger(__name__)
 EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 # Static fallback families used when `agy models` cannot be queried offline.
+# Reflects the live Antigravity CLI (v1.5.25+) catalog as of December 2026.
 _FALLBACK_FAMILIES: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
-    "gemini-4-argon": ("low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
     "gemini-pro-orchestrator-neon": (),
     "gemini-pro-orchestrator": (),
     "gemini-pro-orchestrator-argon": (),
-    "gemini-pro-orchestrator-g1-pro": (),
-    "gemini-3.8-flash": ("low", "medium", "high"),
     "claude-opus-5-5": ("low", "medium", "high"),
     "claude-sonnet-5-5": ("low", "medium", "high"),
-    "gpt-oss-120b": ("medium",),
 }
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 
 MODEL_ALIASES: dict[str, str] = {
     # Convenience short names
     "gemini-neon": "gemini-4-neon",
     "gemini-carbon": "gemini-4-carbon",
-    "gemini-argon": "gemini-4-argon",
     "gemini-hydrogen": "gemini-4-hydrogen",
-    "gemini-flash": "gemini-3.8-flash",
-    "gemini-pro": "gemini-4-argon",
+    "gemini-flash": "gemini-4-hydrogen",
+    "gemini-pro": "gemini-4-carbon",
+    "gemini-argon": "gemini-4-carbon",
     "gemini-orchestrator": "gemini-pro-orchestrator",
     "gemini-orchestrator-neon": "gemini-pro-orchestrator-neon",
     "gemini-orchestrator-carbon": "gemini-pro-orchestrator",
@@ -72,9 +69,13 @@ MODEL_ALIASES: dict[str, str] = {
     "orchestrator-argon": "gemini-pro-orchestrator-argon",
     "claude-sonnet": "claude-sonnet-5-5",
     "claude-opus": "claude-opus-5-5",
-    "gpt-oss": "gpt-oss-120b",
-    # Legacy model aliases (automatically redirect to active models)
-    "gemini-3.1-pro": "gemini-4-argon",
+    "gpt-oss": "gemini-4-hydrogen",
+    # Retired / legacy model aliases (automatically redirect to active replacements)
+    "gemini-4-argon": "gemini-4-carbon",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gpt-oss-120b": "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-g1-pro": "gemini-pro-orchestrator",
+    "gemini-3.1-pro": "gemini-4-carbon",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
     "claude-sonnet-4-5": "claude-sonnet-5-5",
     "claude-sonnet-4-5-thinking": "claude-sonnet-5-5",
@@ -86,9 +87,14 @@ MODEL_ALIASES: dict[str, str] = {
     "claude-opus-5-5-thinking": "claude-opus-5-5",
 }
 
-# Bidirectional cross-version fallback when legacy model names are requested.
+# Bidirectional cross-version fallback when legacy or newer model names are requested across agy versions.
 _CROSS_VERSION_FALLBACKS: dict[str, str] = {
-    "gemini-3.1-pro": "gemini-4-argon",
+    "gemini-4-argon": "gemini-4-carbon",
+    "gemini-4-carbon": "gemini-4-argon",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gemini-4-hydrogen": "gemini-3.8-flash",
+    "gpt-oss-120b": "gemini-4-hydrogen",
+    "gemini-3.1-pro": "gemini-4-carbon",
     "gemini-pro-orchestrator-g1-pro": "gemini-pro-orchestrator",
     "gemini-pro-orchestrator": "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
@@ -344,26 +350,31 @@ def resolve_model_family_alias(
     base_model: str,
     families: dict[str, tuple[str, ...]],
 ) -> str:
-    """Resolve `base_model` against `MODEL_ALIASES` and `families` with cross-version awareness.
+    """Resolve `base_model` against `families`, `MODEL_ALIASES`, and `_CROSS_VERSION_FALLBACKS`.
 
-    1. If `base_model` is in `MODEL_ALIASES` and the alias target exists in `families`,
-       return the alias target.
-    2. If `base_model` itself exists in `families` (e.g., `agy` 1.2 natively serving
-       `claude-sonnet-5-5`), keep `base_model`.
-    3. If `base_model` is in `_CROSS_VERSION_FALLBACKS` and that target exists in
-       `families` (e.g., user asked for `claude-sonnet-4-6` on `agy` 1.2), return the
-       cross-version target.
-    4. Otherwise fall back to `MODEL_ALIASES.get(base_model, base_model)`.
+    1. If `base_model` itself exists in `families` (live `agy` natively serving it), keep `base_model`.
+    2. If `base_model` is in `MODEL_ALIASES`:
+       - If the alias target exists in `families`, return the alias target.
+       - If the alias target has a cross-version fallback in `families` (e.g., an older `agy`
+         binary serving `gemini-4-argon` instead of `gemini-4-carbon`), return that fallback.
+       - Otherwise return the alias target.
+    3. If `base_model` is in `_CROSS_VERSION_FALLBACKS` and that target exists in `families`,
+       return the cross-version target.
+    4. Otherwise keep `base_model`.
     """
+    if base_model in families:
+        return base_model
+
     if base_model in MODEL_ALIASES:
         target = MODEL_ALIASES[base_model]
         if target in families:
             return target
-        if base_model in families:
-            return base_model
+        alt_for_target = _CROSS_VERSION_FALLBACKS.get(target)
+        if alt_for_target and alt_for_target in families:
+            return alt_for_target
         return target
 
-    if base_model not in families and base_model in _CROSS_VERSION_FALLBACKS:
+    if base_model in _CROSS_VERSION_FALLBACKS:
         alt = _CROSS_VERSION_FALLBACKS[base_model]
         if alt in families:
             return alt
@@ -397,7 +408,12 @@ def parse_model_and_effort(
         suffix = f"-{eff}"
         if cleaned.endswith(suffix):
             candidate = cleaned[: -len(suffix)]
-            if candidate in families or candidate in MODEL_ALIASES or candidate in _FALLBACK_FAMILIES:
+            if (
+                candidate in families
+                or candidate in MODEL_ALIASES
+                or candidate in _FALLBACK_FAMILIES
+                or candidate in _CROSS_VERSION_FALLBACKS
+            ):
                 return candidate, eff
 
     if cleaned in MODEL_ALIASES:

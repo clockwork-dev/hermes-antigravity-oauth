@@ -3,7 +3,7 @@
 > Complete, authoritative architectural guide, protocol specification, invariants, and implementation details for AI agents and LLMs working on or maintaining `hermes-antigravity-oauth`.
 >
 > Target Platforms: Debian / Ubuntu Linux (`systemd` & headless SSH), Windows 10/11, macOS.
-> Runtime: Python 3.11–3.14. Hermes Agent: `>=0.21.4` (verified on `v0.23.0`). Zero external PyPI dependencies.
+> Runtime: Python 3.11–3.14. Hermes Agent: `>=0.21.4` (verified on `v0.23.6`). Antigravity CLI: `v1.5.25+`. Zero external PyPI dependencies.
 
 ---
 
@@ -24,7 +24,7 @@ Key capabilities:
 
 | File | Primary Responsibility | Critical Functions & Classes |
 | :--- | :--- | :--- |
-| `[plugin.yaml](plugin.yaml)` | Manifest metadata for Hermes Plugin Manager | `kind: model-provider`, `name: antigravity-oauth`, `version: 1.1.0`, `requires_hermes: ">=0.21.4"` |
+| `[plugin.yaml](plugin.yaml)` | Manifest metadata for Hermes Plugin Manager | `kind: model-provider`, `name: antigravity-oauth`, `version: 1.2.0`, `requires_hermes: ">=0.21.4"` |
 | `[pyproject.toml](pyproject.toml)` | PEP 621 package metadata | Declares zero external dependencies (pure stdlib + Hermes runtime) |
 | `[__init__.py](__init__.py)` | Hermes provider discovery entry point | `AntigravityOAuthProfile(ProviderProfile)`, `register_provider()`, `_handle_auth`, `_classify_error`, `build_api_kwargs_extras`, `setup_status` |
 | `[client.py](client.py)` | OpenAI-compatible client interface | `AntigravityClient`, `_ChatAdapter`, `_CompletionsAdapter`, `_ResponsesAdapter`, persistent worker pool (`_ensure_worker`), `_spawn_oneshot`, `cancel()`, `close()`, `_force_rmtree` |
@@ -177,18 +177,16 @@ Maps raw CLI errors and log patterns to Hermes `FailoverReason` enum values:
    Runs `agy models` on demand and caches for 300 seconds. Parsed families return supported effort levels (`low`, `medium`, `high`, `xhigh`, `max`):
    - `gemini-4-neon`: `("low", "medium", "high", "xhigh")`
    - `gemini-4-carbon`: `("low", "medium", "high")`
-   - `gemini-4-argon`: `("low", "medium", "high")`
-   - `gemini-4-hydrogen`: `("low", "medium", "high", "xhigh")`
-   - `gemini-pro-orchestrator` / `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator-argon` / `gemini-pro-orchestrator-g1-pro`: `()` (adaptive thinking)
-   - `gemini-3.8-flash`: `("low", "medium", "high")`
+   - `gemini-4-hydrogen` *(Default)*: `("low", "medium", "high", "xhigh")`
+   - `gemini-pro-orchestrator` / `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator-argon`: `()` (adaptive thinking)
    - `claude-sonnet-5-5` / `claude-opus-5-5`: `("low", "medium", "high")`
-   - `claude-sonnet-4-6` / `claude-opus-4-6-thinking`: `()` (effortless family)
-   - `gpt-oss-120b`: `("medium",)` (single effort)
+   - Retired model IDs (`gemini-4-argon`, `gemini-3.8-flash`, `gpt-oss-120b`, `gemini-pro-orchestrator-g1-pro`) automatically redirect to `gemini-4-carbon`, `gemini-4-hydrogen`, and `gemini-pro-orchestrator`.
 2. **Cross-Version Aliases (`resolve_model_family_alias`)**:
    - If running on `agy 1.1` where `claude-sonnet-4-6` exists, `claude-sonnet-5-5` maps to `4-6`.
    - If running on `agy 1.2+` where `claude-sonnet-5-5` exists, `claude-sonnet-4-6` automatically maps to `5-5`.
+   - Retired `gemini-4-argon` maps to `gemini-4-carbon`, and retired `gemini-3.8-flash` / `gpt-oss-120b` map to `gemini-4-hydrogen` (preserving native IDs if served by an older `agy` binary).
 3. **CLI Effort Argument vs Suffix**:
-   By default, `agy` expects effort in the model ID suffix (`gemini-3.8-flash-high`) and rejects `--effort`. If `ANTIGRAVITY_PASS_EFFORT_FLAG=1`, `--effort <level>` is also passed.
+   By default, `agy` expects effort in the model ID suffix (`gemini-4-hydrogen-high`) and rejects `--effort`. If `ANTIGRAVITY_PASS_EFFORT_FLAG=1`, `--effort <level>` is also passed.
 
 ---
 

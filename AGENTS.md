@@ -6,7 +6,7 @@ This document contains mission-critical architectural rules, contracts, and inva
 
 ## 1. Project Purpose & Core Architecture
 
-`antigravity-oauth` is an official-standard `model-provider` plugin for **Hermes Agent** (`>=0.21.4`, verified on `v0.23.0`). It bridges Google Antigravity OAuth subscriptions (Personal, Pro, Ultra) into Hermes Agent using the official local `agy` CLI binary.
+`antigravity-oauth` is an official-standard `model-provider` plugin for **Hermes Agent** (`>=0.21.4`, verified on `v0.23.6`). It bridges Google Antigravity OAuth subscriptions (Personal, Pro, Ultra) into Hermes Agent using the official local `agy` CLI binary (`v1.5.25+`).
 
 ### High-Level Architecture
 ```

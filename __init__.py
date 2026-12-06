@@ -187,6 +187,9 @@ class AntigravityOAuthProfile(ProviderProfile):
             pat in msg
             for pat in (
                 "oauth token expired",
+                "authentication required",
+                "authentication failed",
+                "please sign in",
                 "unauthenticated",
                 "invalid_grant",
                 "not authenticated",
@@ -196,11 +199,11 @@ class AntigravityOAuthProfile(ProviderProfile):
 
     def resolve_aux_model(self, *, vision: bool = False) -> str:
         """Live cheap model id for auxiliary tasks (compression, titles, summarization)."""
-        return "gemini-3.8-flash"
+        return DEFAULT_MODEL
 
     def default_vision_model(self) -> str | None:
         """Provider-specific vision default for multimodal dispatch."""
-        return "gemini-3.8-flash"
+        return DEFAULT_MODEL
 
     def get_max_tokens(self, model: str | None = None) -> int | None:
         """Output completion cap per model family."""
@@ -509,7 +512,8 @@ antigravity_oauth_profile = AntigravityOAuthProfile(
     process_command="agy",
     process_args=("--output-format", "stream-json"),
     process_command_env_vars=("ANTIGRAVITY_BINARY", "AGY_CLI_PATH"),
-    default_aux_model="gemini-3.8-flash",
+    login_args=("acp", "--login"),
+    default_aux_model=DEFAULT_MODEL,
     model_aliases=dict(MODEL_ALIASES),
     fallback_models=tuple(_FALLBACK_MODELS),
     static_models=tuple(_FALLBACK_MODELS),

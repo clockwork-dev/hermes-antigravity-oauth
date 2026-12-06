@@ -18,9 +18,9 @@ from typing import IO, Any, Callable
 
 logger = logging.getLogger(__name__)
 
-# Patterns indicating rate limiting, quota exhaustion, or capacity errors in Antigravity logs.
+# Patterns indicating rate limiting, quota exhaustion, capacity, or OAuth errors in Antigravity logs.
 _ERROR_LOG_PATTERNS = re.compile(
-    r"(RESOURCE_EXHAUSTED|exhausted your capacity|quota.*reset|429\s+Too\s+Many\s+Requests|model_Validation|RateLimitExceeded)",
+    r"(RESOURCE_EXHAUSTED|exhausted your capacity|quota.*reset|429\s+Too\s+Many\s+Requests|model_Validation|RateLimitExceeded|invalid_grant)",
     re.IGNORECASE,
 )
 
@@ -242,8 +242,8 @@ def resolve_hermes_antigravity_home(home_dir: Path | None = None) -> Path:
     return root / suffix / "antigravity-oauth"
 
 
-def _resolve_oauth_token_candidates(home_dir: Path | None = None) -> list[Path]:
-    """Return candidate OAuth token paths in priority order:
+def _resolve_oauth_token_dirs(home_dir: Path | None = None) -> list[Path]:
+    """Return candidate OAuth token directories in strict priority order:
 
     1. `ANTIGRAVITY_CONFIG_DIR` override (if set)
     2. Hermes-isolated profile (`<hermes_home>/antigravity-oauth/.gemini/antigravity-cli/`)
@@ -251,45 +251,55 @@ def _resolve_oauth_token_candidates(home_dir: Path | None = None) -> list[Path]:
     """
     config_override = os.environ.get("ANTIGRAVITY_CONFIG_DIR", "").strip()
     if config_override:
-        base = Path(config_override).expanduser()
-        return [base / name for name in _OAUTH_TOKEN_FILENAMES]
+        return [Path(config_override).expanduser()]
 
     root = home_dir if home_dir is not None else Path.home()
     hermes_gemini_dir = resolve_hermes_antigravity_home(root) / ".gemini" / "antigravity-cli"
     user_gemini_dir = root / ".gemini" / "antigravity-cli"
+    return [hermes_gemini_dir, user_gemini_dir]
 
+
+def _resolve_oauth_token_candidates(home_dir: Path | None = None) -> list[Path]:
+    """Return candidate OAuth token paths in directory priority order."""
     candidates: list[Path] = []
-    for base_dir in (hermes_gemini_dir, user_gemini_dir):
+    for base_dir in _resolve_oauth_token_dirs(home_dir):
         for name in _OAUTH_TOKEN_FILENAMES:
             candidates.append(base_dir / name)
     return candidates
 
 
-def _find_existing_oauth_token(home_dir: Path | None = None, *, force_refresh: bool = False) -> Path | None:
-    """Return the first existing, non-empty OAuth token file, or None."""
-    global _CACHED_TOKEN_FILE
-    if home_dir is not None or _is_path_home_mocked():
-        for candidate in _resolve_oauth_token_candidates(home_dir):
+def _newest_token_in_dirs(home_dir: Path | None = None) -> Path | None:
+    """Return the newest non-empty OAuth token file from the highest-priority directory tier."""
+    for base_dir in _resolve_oauth_token_dirs(home_dir):
+        best_path: Path | None = None
+        best_mtime: float = -1.0
+        for name in _OAUTH_TOKEN_FILENAMES:
+            candidate = base_dir / name
             try:
-                if candidate.is_file() and candidate.stat().st_size > 0:
-                    return candidate
+                if candidate.is_file():
+                    st = candidate.stat()
+                    if st.st_size > 0 and st.st_mtime >= best_mtime:
+                        best_mtime = st.st_mtime
+                        best_path = candidate
             except OSError:
                 continue
-        return None
+        if best_path is not None:
+            return best_path
+    return None
+
+
+def _find_existing_oauth_token(home_dir: Path | None = None, *, force_refresh: bool = False) -> Path | None:
+    """Return the freshest existing, non-empty OAuth token file from the highest-priority profile, or None."""
+    global _CACHED_TOKEN_FILE
+    if home_dir is not None or _is_path_home_mocked():
+        return _newest_token_in_dirs(home_dir)
 
     if not force_refresh:
         with _AUTH_CACHE_LOCK:
             if _CACHED_TOKEN_FILE is not None and time.monotonic() < _CACHED_TOKEN_FILE[1]:
                 return _CACHED_TOKEN_FILE[0]
 
-    found: Path | None = None
-    for candidate in _resolve_oauth_token_candidates(home_dir):
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                found = candidate
-                break
-        except OSError:
-            continue
+    found = _newest_token_in_dirs(home_dir)
 
     ttl = _get_cache_ttl("ANTIGRAVITY_TOKEN_CACHE_TTL", 15.0)
     with _AUTH_CACHE_LOCK:
@@ -716,7 +726,14 @@ def _link_or_copy_token(source: Path, dest: Path) -> None:
             pass
 
     if dest.exists():
-        return
+        if _same_underlying_file(source, dest):
+            return
+        try:
+            if dest.stat().st_mtime >= source.stat().st_mtime and dest.stat().st_size > 0:
+                return
+            dest.unlink()
+        except OSError:
+            return
 
     for link_fn in (os.symlink, os.link):
         try:
@@ -854,11 +871,24 @@ def sync_updated_isolated_tokens(gemini_dir: Path | None, home_dir: Path | None 
             continue
 
     if newest_candidate is not None:
-        try:
-            shutil.copy2(newest_candidate, source_token)
-            os.chmod(source_token, 0o600)
-        except OSError as exc:
-            logger.debug("Could not sync refreshed OAuth token back to %s: %s", source_token, exc)
+        targets_to_sync: list[Path] = [source_token]
+        source_dir = source_token.parent
+        for name in _OAUTH_TOKEN_FILENAMES:
+            sibling = source_dir / name
+            if sibling != source_token and not os.path.islink(sibling) and sibling.is_file():
+                targets_to_sync.append(sibling)
+        root_slot = source_dir.parent / "jetski-standalone-oauth-token"
+        if root_slot != source_token and not os.path.islink(root_slot) and root_slot.is_file():
+            targets_to_sync.append(root_slot)
+
+        for target in targets_to_sync:
+            try:
+                if os.path.islink(target) or _same_underlying_file(newest_candidate, target):
+                    continue
+                shutil.copy2(newest_candidate, target)
+                os.chmod(target, 0o600)
+            except OSError as exc:
+                logger.debug("Could not sync refreshed OAuth token back to %s: %s", target, exc)
 
 
 def _isolated_home_has_token_file(isolated_home: Path) -> bool:

@@ -2,14 +2,14 @@
 
 <p align="left">
   <a href="https://github.com/nousresearch/hermes-agent"><img src="https://img.shields.io/badge/Hermes_Agent-%3E%3D0.21.4-1f6feb?style=flat-square" alt="Hermes Agent"></a>
-  <a href="#supported-models"><img src="https://img.shields.io/badge/Models-Gemini_4_Argon_%7C_Claude_5.5-8957e5?style=flat-square" alt="Models"></a>
-  <a href="#prerequisites"><img src="https://img.shields.io/badge/CLI-agy_1.5%2B-2ea44f?style=flat-square" alt="Antigravity CLI"></a>
+  <a href="#supported-models"><img src="https://img.shields.io/badge/Models-Gemini_4_Neon_%7C_Carbon_%7C_Claude_5.5-8957e5?style=flat-square" alt="Models"></a>
+  <a href="#prerequisites"><img src="https://img.shields.io/badge/CLI-agy_1.5.25%2B-2ea44f?style=flat-square" alt="Antigravity CLI"></a>
   <a href="#security--isolation"><img src="https://img.shields.io/badge/Security-Zero--Exfiltration-0969da?style=flat-square" alt="Security"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-6e7781?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-gray?style=flat-square" alt="License"></a>
 </p>
 
-A high-performance `model-provider` plugin for **[Hermes Agent](https://github.com/nousresearch/hermes-agent)** that connects your **Google Antigravity** subscription (Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini Pro Orchestrator, Gemini 3.8 Flash, Claude Sonnet 5.5, Claude Opus 5.5, GPT-OSS 120B) via official OAuth through Google's `agy` CLI binary.
+A high-performance `model-provider` plugin for **[Hermes Agent](https://github.com/nousresearch/hermes-agent)** that connects your **Google Antigravity** subscription (Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Gemini Pro Orchestrator, Claude Sonnet 5.5, Claude Opus 5.5) via official OAuth through Google's `agy` CLI binary.
 
 ---
 
@@ -39,7 +39,7 @@ A high-performance `model-provider` plugin for **[Hermes Agent](https://github.c
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │               Google Antigravity Service               │
-│   (Gemini 4 Argon/Hydrogen · Flash · Claude 5.5)       │
+│   (Gemini 4 Neon/Carbon/Hydrogen · Claude 5.5)         │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -50,26 +50,20 @@ A high-performance `model-provider` plugin for **[Hermes Agent](https://github.c
 | Model | Provider Family | Reasoning Effort | Context Window | Best For |
 | :--- | :--- | :--- | :--- | :--- |
 | **`gemini-4-neon`** | Google Gemini 4 | `low`, `medium`, `high`, `xhigh` | 1,000,000 | Frontier multimodal reasoning, complex architecture |
-| **`gemini-4-carbon`** | Google Gemini 4 | `low`, `medium`, `high` | 1,000,000 | High-speed frontier coding & multi-step reasoning |
-| **`gemini-4-argon`** | Google Gemini 4 | `low`, `medium`, `high` | 1,000,000 | Deep thinking, complex reasoning, mathematics |
-| **`gemini-4-hydrogen`** | Google Gemini 4 | `low`, `medium`, `high`, `xhigh` | 1,000,000 | Next-gen multimodal reasoning, deep analysis |
+| **`gemini-4-carbon`** | Google Gemini 4 | `low`, `medium`, `high` | 1,000,000 | Pro coding, planning, mathematics & deep reasoning |
+| **`gemini-4-hydrogen`** *(Default)* | Google Gemini 4 | `low`, `medium`, `high`, `xhigh` | 1,000,000 | Fast daily coding, rapid execution, multimodal analysis |
 | **`gemini-pro-orchestrator`** | Google Gemini Pro | Adaptive thinking (`neon`, `carbon`, `argon`) | 1,000,000 | Multi-agent coordination and orchestration |
-| **`gemini-3.8-flash`** *(Default)* | Google Gemini 3.8 | `low`, `medium`, `high` | 1,000,000 | Daily coding, rapid iteration, chat |
 | **`claude-sonnet-5-5`** | Anthropic Claude 5.5 | `low`, `medium`, `high` | 200,000 | Architecture, heavy refactoring, tool calling |
 | **`claude-opus-5-5`** | Anthropic Claude 5.5 | `low`, `medium`, `high` | 200,000 | Deep analysis, scientific research |
-| **`gpt-oss-120b`** | Open-Weight MoE | `medium` | 128,000 | Open foundation model workflows |
 
 > [!TIP]
-> **Automatic Aliases & Fallbacks**: Shorthand and legacy names are routed automatically:
+> **Automatic Aliases & Retired Model Fallbacks**: Shorthand and retired model names redirect automatically:
 > - `gemini-neon` ➔ `gemini-4-neon`
-> - `gemini-carbon` ➔ `gemini-4-carbon`
-> - `gemini-pro`, `gemini-argon`, `gemini-3.1-pro` ➔ `gemini-4-argon`
-> - `gemini-hydrogen` ➔ `gemini-4-hydrogen`
-> - `gemini-orchestrator`, `orchestrator` ➔ `gemini-pro-orchestrator` (`orchestrator-neon`, `orchestrator-argon`)
-> - `gemini-flash` ➔ `gemini-3.8-flash`
+> - `gemini-carbon`, `gemini-pro`, `gemini-4-argon`, `gemini-argon`, `gemini-3.1-pro` ➔ `gemini-4-carbon`
+> - `gemini-hydrogen`, `gemini-flash`, `gemini-3.8-flash`, `gpt-oss`, `gpt-oss-120b` ➔ `gemini-4-hydrogen`
+> - `gemini-orchestrator`, `orchestrator`, `gemini-pro-orchestrator-g1-pro` ➔ `gemini-pro-orchestrator` (`orchestrator-neon`, `orchestrator-argon`)
 > - `claude-sonnet`, `claude-sonnet-4-6` ➔ `claude-sonnet-5-5`
 > - `claude-opus`, `claude-opus-4-6-thinking` ➔ `claude-opus-5-5`
-> - `gpt-oss` ➔ `gpt-oss-120b`
 
 ---
 
@@ -171,12 +165,12 @@ Select **Google Antigravity OAuth** from the list, choose your model, and pick t
 ### 2. Single-Command Query
 Run a quick query from your shell:
 ```bash
-hermes chat -q "Explain quantum key distribution in 2 sentences" --provider antigravity-oauth -m gemini-3.8-flash
+hermes chat -q "Explain quantum key distribution in 2 sentences" --provider antigravity-oauth -m gemini-4-hydrogen
 ```
 
 Or with customized reasoning:
 ```bash
-hermes chat -q "Solve this algorithm problem" --provider antigravity-oauth -m gemini-4-argon --reasoning-effort high
+hermes chat -q "Solve this algorithm problem" --provider antigravity-oauth -m gemini-4-carbon --reasoning-effort high
 ```
 
 ### 3. Check Connection & Quota
@@ -201,11 +195,11 @@ hermes auth status antigravity-oauth
 | Feature | `antigravity-subscription-directsdk` | `hermes-antigravity-oauth` |
 | :--- | :--- | :--- |
 | **Worker Architecture** | Oneshot process per turn (2s cold start) | Warm background `stream-json` worker pool |
-| **Catalog Maintenance** | Deprecated models (`gemini-3.1-pro`, `claude-4-6`) | Active families (`gemini-4-argon`, `claude-5-5`) |
+| **Catalog Maintenance** | Deprecated models (`gemini-3.1-pro`, `claude-4-6`) | Active families (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `claude-5-5`) |
 | **Reasoning Effort** | Cluttered duplicate rows (`-low`, `-medium`) | Native Hermes effort picker integration |
 | **Credential Storage** | Shared host `~/.gemini` or OS keyring | Dedicated profile (`~/.hermes/antigravity-oauth/`) |
 | **Cross-Platform** | Tested on macOS/Linux only | Tested on Windows 11 & Debian 13 (`systemd`) |
-| **Test Coverage** | Minimal | 23 unit/integration tests with hermetic mocks |
+| **Test Coverage** | Minimal | 55+ unit/integration tests with hermetic mocks |
 
 ---
 

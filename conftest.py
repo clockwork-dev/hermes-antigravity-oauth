@@ -11,9 +11,16 @@ from pathlib import Path
 
 import pytest
 
-_hermes_root = Path.home() / ".hermes" / "hermes-agent"
-if _hermes_root.is_dir() and str(_hermes_root) not in sys.path:
-    sys.path.insert(0, str(_hermes_root))
+for _candidate in (
+    Path(os.environ.get("HERMES_AGENT_ROOT", "")) if os.environ.get("HERMES_AGENT_ROOT") else None,
+    Path.home() / "AppData" / "Local" / "hermes" / "hermes-agent",
+    Path.home() / ".hermes" / "hermes-agent",
+    Path("/home/hermes/.hermes/hermes-agent"),
+):
+    if _candidate and _candidate.is_dir() and (_candidate / "hermes_cli").is_dir():
+        if str(_candidate) not in sys.path:
+            sys.path.insert(0, str(_candidate))
+        break
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 PACKAGE_NAME = "hermes_antigravity_oauth"

@@ -500,7 +500,7 @@ class AntigravityStream(Iterator[SimpleNamespace]):
 
                     if self._watchdog_errors:
                         raise RuntimeError(
-                            f"Antigravity rate limit / quota error detected in logs: {self._watchdog_errors[0]}"
+                            f"Antigravity fatal error detected in logs: {self._watchdog_errors[0]}"
                         )
 
                     stripped = raw_line.strip()
@@ -699,7 +699,7 @@ class AntigravityStream(Iterator[SimpleNamespace]):
 
             if self._watchdog_errors:
                 raise RuntimeError(
-                    f"Antigravity rate limit / quota error detected in logs: {self._watchdog_errors[0]}"
+                    f"Antigravity fatal error detected in logs: {self._watchdog_errors[0]}"
                 )
 
             if self._cancelled.is_set():

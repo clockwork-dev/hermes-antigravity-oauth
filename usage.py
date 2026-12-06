@@ -71,13 +71,18 @@ def _parse_iso_datetime(raw: Any) -> datetime | None:
         dt = datetime.fromisoformat(text)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        return dt.astimezone(UTC)
+        dt_utc = dt.astimezone(UTC)
+        # Go / protobuf zero-epoch timestamps (e.g. 1970-01-01T00:00:00Z or 0001-01-01T00:00:00Z)
+        # indicate an untouched rolling window with no scheduled reset yet.
+        if dt_utc.year <= 1970:
+            return None
+        return dt_utc
     except ValueError:
         return None
 
 
 def _run_usage_subprocess() -> AccountUsageSnapshot | None:
-    """Invoke `agy -p "/usage" --output-format json` inside an isolated temporary HOME."""
+    """Invoke `agy usage --json` (v1.5.22+) with fallback to `agy -p "/usage" --output-format json`."""
     from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
 
     binary = resolve_antigravity_binary()
@@ -93,7 +98,7 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
         isolated_home, _ = setup_isolated_home(probe_dir)
         clean_env = build_clean_child_env(isolated_home)
         res = subprocess.run(
-            [binary, "-p", "/usage", "--output-format", "json"],
+            [binary, "usage", "--json"],
             cwd=str(probe_dir),
             env=clean_env,
             stdin=subprocess.DEVNULL,
@@ -105,6 +110,22 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
             check=False,
             **popen_kwargs,
         )
+        if res.returncode != 0:
+            err_lower = f"{getattr(res, 'stderr', '') or ''} {getattr(res, 'stdout', '') or ''}".lower()
+            if any(h in err_lower for h in ("unknown", "subcommand", "usage of agy", "not a valid")):
+                res = subprocess.run(
+                    [binary, "-p", "/usage", "--output-format", "json"],
+                    cwd=str(probe_dir),
+                    env=clean_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=_USAGE_TIMEOUT_SECONDS,
+                    check=False,
+                    **popen_kwargs,
+                )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("Antigravity `/usage` subprocess failed: %s", exc)
         return None
@@ -141,6 +162,8 @@ def _run_usage_subprocess() -> AccountUsageSnapshot | None:
             or "gemini-neon" in full_text
             or "gemini 4 carbon" in full_text
             or "gemini-carbon" in full_text
+            or "gemini 4 hydrogen" in full_text
+            or "gemini-hydrogen" in full_text
             or "gemini 4 argon" in full_text
             or "gemini-argon" in full_text
             or " pro " in full_text
