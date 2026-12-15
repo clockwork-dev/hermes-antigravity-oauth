@@ -1,6 +1,6 @@
 [project]
 name = "hermes-antigravity-oauth"
-version = "1.2.0"
+version = "1.2.1"
 description = "Hermes Agent model-provider plugin for Google Antigravity OAuth subscriptions (Gemini 4 Neon, Carbon, Hydrogen, Orchestrator, Claude 5.5)"
 readme = "README.md"
 requires-python = ">=3.11"

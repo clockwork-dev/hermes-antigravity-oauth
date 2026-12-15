@@ -249,7 +249,7 @@ class AntigravityClient:
         cleaned = raw_effort.strip().lower()
         if not cleaned or cleaned in ("auto", "default"):
             return None
-        if cleaned in ("none", "minimal"):
+        if cleaned == "minimal":
             return "low"
         if cleaned in EFFORT_LEVELS:
             return cleaned
@@ -291,7 +291,9 @@ class AntigravityClient:
 
             chosen = desired_effort or "high"
             if chosen not in supported:
-                if chosen == "medium" and "high" in supported:
+                if chosen == "none" and "low" in supported:
+                    chosen = "low"
+                elif chosen == "medium" and "high" in supported:
                     chosen = "high"
                 elif "high" in supported:
                     chosen = "high"
@@ -781,6 +783,7 @@ def classify_antigravity_error(
     if any(
         p in msg
         for p in (
+            "non_retryable_quota_exceeded",
             "ai credits balance is too low",
             "prepaid ai credits are empty",
             "prepaid balance is insufficient",

@@ -34,7 +34,7 @@ else:
 
 logger = logging.getLogger(__name__)
 
-EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+EFFORT_LEVELS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh", "max")
 
 # Static fallback families used when `agy models` cannot be queried offline.
 # Reflects the live Antigravity CLI (v1.5.25+) catalog as of December 2026.

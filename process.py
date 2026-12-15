@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 # Patterns indicating rate limiting, quota exhaustion, capacity, or OAuth errors in Antigravity logs.
 _ERROR_LOG_PATTERNS = re.compile(
-    r"(RESOURCE_EXHAUSTED|exhausted your capacity|quota.*reset|429\s+Too\s+Many\s+Requests|model_Validation|RateLimitExceeded|invalid_grant)",
+    r"(RESOURCE_EXHAUSTED|NON_RETRYABLE_QUOTA_EXCEEDED|exhausted your capacity|quota.*reset|429\s+Too\s+Many\s+Requests|model_Validation|RateLimitExceeded|invalid_grant)",
     re.IGNORECASE,
 )
 

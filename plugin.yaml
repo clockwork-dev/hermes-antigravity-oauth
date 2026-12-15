@@ -1,5 +1,5 @@
 name: antigravity-oauth
-version: 1.2.0
+version: 1.2.1
 description: Secure OAuth subscription model provider for Google Antigravity via the official agy CLI (persistent stream-json worker, zero-exfiltration keyring/token verification, isolated HOME, and native Hermes auth/setup integration)
 author: cesar
 kind: model-provider

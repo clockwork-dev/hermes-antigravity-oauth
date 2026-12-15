@@ -1466,8 +1466,10 @@ class Stage5HardeningAndInvariantTests(unittest.TestCase):
     def test_zero_secret_exfiltration_probes_and_descriptions(self) -> None:
         """Verify OS keyring probes and auth descriptions never leak secret material."""
         # Windows probe
+        process_mod.invalidate_caches()
         with (
             patch.object(process_mod.sys, "platform", "win32"),
+            patch("os.path.isfile", return_value=True),
             patch("subprocess.run") as mock_run,
         ):
             mock_run.return_value = SimpleNamespace(returncode=0, stdout="Target: gemini:antigravity\nType: Generic")
@@ -1480,6 +1482,7 @@ class Stage5HardeningAndInvariantTests(unittest.TestCase):
             self.assertNotIn("/credential", str(cmd))
 
         # macOS probe
+        process_mod.invalidate_caches()
         with (
             patch.object(process_mod.sys, "platform", "darwin"),
             patch("os.path.isfile", return_value=True),
@@ -1496,8 +1499,10 @@ class Stage5HardeningAndInvariantTests(unittest.TestCase):
             self.assertEqual(mock_run.call_args[1].get("stdout"), subprocess.DEVNULL)
 
         # Linux probe
+        process_mod.invalidate_caches()
         with (
             patch.object(process_mod.sys, "platform", "linux"),
+            patch("os.path.isfile", return_value=True),
             patch("shutil.which", return_value="/usr/bin/secret-tool"),
             patch("subprocess.run") as mock_run,
         ):
@@ -1758,6 +1763,7 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
             self.assertTrue(antigravity_oauth_profile.is_stale_credential_error(message=auth_msg))
 
         for bill_msg in (
+            "NON_RETRYABLE_QUOTA_EXCEEDED: quota exhausted",
             "Organization prepaid AI credits are empty",
             "prepaid balance is insufficient",
         ):
@@ -1792,7 +1798,12 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
                                     "window": "5h",
                                     "remaining_fraction": 1,
                                     "reset_time": "1970-01-01T00:00:00Z",
-                                }
+                                },
+                                {
+                                    "id": "3p-absent",
+                                    "name": "Unavailable Quota Bucket",
+                                    "window": "weekly",
+                                },
                             ],
                         }
                     ]
@@ -1817,6 +1828,31 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
             )
             self.assertIsNone(snap.windows[0].reset_at)
             self.assertEqual(snap.windows[0].used_percent, 0.0)
+            self.assertEqual(len(snap.windows), 2)
+            self.assertIsNone(snap.windows[1].used_percent)
+            self.assertIsNone(snap.windows[1].reset_at)
+
+        # agy 1.5.31 `none` effort level: clamps to `low` for families without `none`, preserved when supported
+        self.assertIn("none", models_mod.EFFORT_LEVELS)
+        with tempfile.TemporaryDirectory() as tmp:
+            client = AntigravityClient(binary="agy", cwd=tmp)
+            with patch.object(
+                models_mod,
+                "get_model_catalog",
+                return_value=(["gemini-4-hydrogen", "custom-none-model"], {
+                    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+                    "custom-none-model": ("none", "low", "high"),
+                }),
+            ):
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-4-hydrogen", "none"),
+                    ("gemini-4-hydrogen-low", None),
+                )
+                self.assertEqual(
+                    client._resolve_model_and_effort("custom-none-model", "none"),
+                    ("custom-none-model-none", None),
+                )
+            client.close()
 
         # Token mtime selection & sibling slot synchronization
         with tempfile.TemporaryDirectory() as fake_home, tempfile.TemporaryDirectory() as ws:

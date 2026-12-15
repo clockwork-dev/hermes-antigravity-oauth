@@ -24,7 +24,7 @@ Key capabilities:
 
 | File | Primary Responsibility | Critical Functions & Classes |
 | :--- | :--- | :--- |
-| `[plugin.yaml](plugin.yaml)` | Manifest metadata for Hermes Plugin Manager | `kind: model-provider`, `name: antigravity-oauth`, `version: 1.2.0`, `requires_hermes: ">=0.21.4"` |
+| `[plugin.yaml](plugin.yaml)` | Manifest metadata for Hermes Plugin Manager | `kind: model-provider`, `name: antigravity-oauth`, `version: 1.2.1`, `requires_hermes: ">=0.21.4"` |
 | `[pyproject.toml](pyproject.toml)` | PEP 621 package metadata | Declares zero external dependencies (pure stdlib + Hermes runtime) |
 | `[__init__.py](__init__.py)` | Hermes provider discovery entry point | `AntigravityOAuthProfile(ProviderProfile)`, `register_provider()`, `_handle_auth`, `_classify_error`, `build_api_kwargs_extras`, `setup_status` |
 | `[client.py](client.py)` | OpenAI-compatible client interface | `AntigravityClient`, `_ChatAdapter`, `_CompletionsAdapter`, `_ResponsesAdapter`, persistent worker pool (`_ensure_worker`), `_spawn_oneshot`, `cancel()`, `close()`, `_force_rmtree` |
