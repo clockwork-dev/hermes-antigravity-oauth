@@ -37,14 +37,14 @@ logger = logging.getLogger(__name__)
 EFFORT_LEVELS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh", "max")
 
 # Static fallback families used when `agy models` cannot be queried offline.
-# Reflects the live Antigravity CLI (v1.5.25+) catalog as of December 2026.
+# Reflects the live Antigravity CLI (v1.5.31+/v1.6+) catalog as of December 2026.
 _FALLBACK_FAMILIES: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-helium": ("low", "medium", "high", "xhigh"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
     "gemini-pro-orchestrator-neon": (),
     "gemini-pro-orchestrator": (),
-    "gemini-pro-orchestrator-argon": (),
     "claude-opus-5-5": ("low", "medium", "high"),
     "claude-sonnet-5-5": ("low", "medium", "high"),
 }
@@ -55,6 +55,7 @@ MODEL_ALIASES: dict[str, str] = {
     # Convenience short names
     "gemini-neon": "gemini-4-neon",
     "gemini-carbon": "gemini-4-carbon",
+    "gemini-4-helium": "gemini-helium",
     "gemini-hydrogen": "gemini-4-hydrogen",
     "gemini-flash": "gemini-4-hydrogen",
     "gemini-pro": "gemini-4-carbon",
@@ -62,11 +63,11 @@ MODEL_ALIASES: dict[str, str] = {
     "gemini-orchestrator": "gemini-pro-orchestrator",
     "gemini-orchestrator-neon": "gemini-pro-orchestrator-neon",
     "gemini-orchestrator-carbon": "gemini-pro-orchestrator",
-    "gemini-orchestrator-argon": "gemini-pro-orchestrator-argon",
+    "gemini-orchestrator-argon": "gemini-pro-orchestrator",
     "orchestrator": "gemini-pro-orchestrator",
     "orchestrator-neon": "gemini-pro-orchestrator-neon",
     "orchestrator-carbon": "gemini-pro-orchestrator",
-    "orchestrator-argon": "gemini-pro-orchestrator-argon",
+    "orchestrator-argon": "gemini-pro-orchestrator",
     "claude-sonnet": "claude-sonnet-5-5",
     "claude-opus": "claude-opus-5-5",
     "gpt-oss": "gemini-4-hydrogen",
@@ -74,6 +75,7 @@ MODEL_ALIASES: dict[str, str] = {
     "gemini-4-argon": "gemini-4-carbon",
     "gemini-3.8-flash": "gemini-4-hydrogen",
     "gpt-oss-120b": "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-argon": "gemini-pro-orchestrator",
     "gemini-pro-orchestrator-g1-pro": "gemini-pro-orchestrator",
     "gemini-3.1-pro": "gemini-4-carbon",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
@@ -95,6 +97,7 @@ _CROSS_VERSION_FALLBACKS: dict[str, str] = {
     "gemini-4-hydrogen": "gemini-3.8-flash",
     "gpt-oss-120b": "gemini-4-hydrogen",
     "gemini-3.1-pro": "gemini-4-carbon",
+    "gemini-pro-orchestrator-argon": "gemini-pro-orchestrator",
     "gemini-pro-orchestrator-g1-pro": "gemini-pro-orchestrator",
     "gemini-pro-orchestrator": "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet-4-6": "claude-sonnet-5-5",
@@ -119,6 +122,13 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         "model_family": "gemini",
     },
     "gemini-4-argon": {
+        "supports_reasoning": True,
+        "supports_vision": True,
+        "supports_tools": True,
+        "context_window": 1_000_000,
+        "model_family": "gemini",
+    },
+    "gemini-helium": {
         "supports_reasoning": True,
         "supports_vision": True,
         "supports_tools": True,

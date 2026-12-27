@@ -441,7 +441,16 @@ class ModelResolutionAndCatalogTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     client._resolve_model_and_effort("gemini-pro-orchestrator-argon", "high"),
-                    ("gemini-pro-orchestrator-argon", None),
+                    ("gemini-pro-orchestrator", None),
+                )
+                for eff in ("low", "medium", "high", "xhigh"):
+                    self.assertEqual(
+                        client._resolve_model_and_effort("gemini-helium", eff),
+                        (f"gemini-helium-{eff}", None),
+                    )
+                self.assertEqual(
+                    client._resolve_model_and_effort("gemini-4-helium", "xhigh"),
+                    ("gemini-helium-xhigh", None),
                 )
                 client.close()
 
@@ -1048,9 +1057,11 @@ class NativeHermesIntegrationTests(unittest.TestCase):
         self.assertEqual(norm("antigravity-oauth/gemini-neon-xhigh"), "gemini-4-neon-xhigh")
         self.assertEqual(norm("antigravity-oauth/gemini-carbon-medium"), "gemini-4-carbon-medium")
         self.assertEqual(norm("antigravity/gemini-hydrogen-xhigh"), "gemini-4-hydrogen-xhigh")
+        self.assertEqual(norm("antigravity-oauth/gemini-4-helium-xhigh"), "gemini-helium-xhigh")
         self.assertEqual(norm("agy/orchestrator"), "gemini-pro-orchestrator")
         self.assertEqual(norm("agy/orchestrator-neon"), "gemini-pro-orchestrator-neon")
-        self.assertEqual(norm("agy/orchestrator-argon"), "gemini-pro-orchestrator-argon")
+        self.assertEqual(norm("agy/orchestrator-argon"), "gemini-pro-orchestrator")
+        self.assertEqual(norm("agy/gemini-pro-orchestrator-argon"), "gemini-pro-orchestrator")
         self.assertEqual(norm("gemini-flash-low"), "gemini-4-hydrogen-low")
         self.assertEqual(norm("claude-sonnet"), "claude-sonnet-5-5")
 
@@ -1738,11 +1749,15 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
         self.assertTrue(hasattr(plugin_mod, "classify_antigravity_error"))
         self.assertIn("gemini-4-neon", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-4-carbon", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-helium", plugin_mod._FALLBACK_FAMILIES)
+        self.assertEqual(plugin_mod._FALLBACK_FAMILIES["gemini-helium"], ("low", "medium", "high", "xhigh"))
         self.assertIn("gemini-4-hydrogen", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator", plugin_mod._FALLBACK_FAMILIES)
         self.assertIn("gemini-pro-orchestrator-neon", plugin_mod._FALLBACK_FAMILIES)
-        self.assertIn("gemini-pro-orchestrator-argon", plugin_mod._FALLBACK_FAMILIES)
+        self.assertNotIn("gemini-pro-orchestrator-argon", plugin_mod._FALLBACK_FAMILIES)
         self.assertNotIn("gemini-pro-orchestrator-g1-pro", plugin_mod._FALLBACK_FAMILIES)
+        self.assertIn("gemini-helium", plugin_mod.MODEL_CAPABILITIES)
+        self.assertIn("gemini-helium-xhigh", plugin_mod.MODEL_CAPABILITIES)
         self.assertIn("xhigh", plugin_mod.EFFORT_LEVELS)
         self.assertIn("max", plugin_mod.EFFORT_LEVELS)
 
@@ -1766,6 +1781,10 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
             "NON_RETRYABLE_QUOTA_EXCEEDED: quota exhausted",
             "Organization prepaid AI credits are empty",
             "prepaid balance is insufficient",
+            "Out of AI credits",
+            "Upgrade to keep going",
+            "Run /upgrade to unlock.",
+            "Third-party quota reached",
         ):
             verdict = classify(RuntimeError(bill_msg))
             self.assertIsNotNone(verdict)
@@ -1773,11 +1792,25 @@ class PackageAndSiblingImportsTests(unittest.TestCase):
             self.assertFalse(verdict["retryable"])
             self.assertTrue(verdict["should_fallback"])
 
-        rl_verdict = classify(RuntimeError("5-hour usage limit reached"))
-        self.assertIsNotNone(rl_verdict)
-        self.assertEqual(rl_verdict["reason"], "rate_limit")
-        self.assertTrue(rl_verdict["retryable"])
-        self.assertTrue(rl_verdict["should_fallback"])
+        for unavail_msg in (
+            "Model is unavailable for your account or license",
+            "This model is unavailable",
+        ):
+            verdict = classify(RuntimeError(unavail_msg))
+            self.assertIsNotNone(verdict)
+            self.assertEqual(verdict["reason"], "model_not_found")
+            self.assertFalse(verdict["retryable"])
+            self.assertTrue(verdict["should_fallback"])
+
+        for rl_msg in (
+            "5-hour usage limit reached",
+            "Quota limit reached",
+        ):
+            rl_verdict = classify(RuntimeError(rl_msg))
+            self.assertIsNotNone(rl_verdict)
+            self.assertEqual(rl_verdict["reason"], "rate_limit")
+            self.assertTrue(rl_verdict["retryable"])
+            self.assertTrue(rl_verdict["should_fallback"])
 
         # Zero-epoch reset_time ("1970-01-01T00:00:00Z") in agy 1.5.25 /usage returns reset_at=None,
         # and older agy < 1.5.22 falls back from `agy usage --json` to `agy -p /usage --output-format json`.

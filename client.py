@@ -785,13 +785,17 @@ def classify_antigravity_error(
         for p in (
             "non_retryable_quota_exceeded",
             "ai credits balance is too low",
+            "out of ai credits",
             "prepaid ai credits are empty",
             "prepaid balance is insufficient",
             "credits balance",
             "insufficient credits",
             "spend cap",
             "quota has been exhausted",
+            "third-party quota reached",
             "upgrade your plan",
+            "upgrade to keep going",
+            "run /upgrade to unlock",
             "monthly quota exhausted",
             "weekly quota exhausted",
         )
@@ -822,8 +826,18 @@ def classify_antigravity_error(
             pass
         return {"reason": "auth_permanent", "retryable": False, "should_compress": False, "should_fallback": True}
 
-    # 5. Model not found -> model_not_found (non-retryable, fallback)
-    if any(p in msg for p in ("model not found", "unknown model", "unsupported model", "model_not_found")):
+    # 5. Model not found / unavailable for account -> model_not_found (non-retryable, fallback)
+    if any(
+        p in msg
+        for p in (
+            "model not found",
+            "unknown model",
+            "unsupported model",
+            "model_not_found",
+            "model is unavailable",
+            "unavailable for your account or license",
+        )
+    ):
         return {"reason": "model_not_found", "retryable": False, "should_compress": False, "should_fallback": True}
 
     # 6. Rate limit / resource exhaustion / rolling 5h window -> rate_limit (retryable, fallback)
@@ -832,6 +846,7 @@ def classify_antigravity_error(
         for p in (
             "resource_exhausted",
             "exhausted your capacity",
+            "quota limit reached",
             "5-hour usage limit reached",
             "five hour limit",
             "429 too many requests",
